@@ -21,6 +21,21 @@ impl SystemFont {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextSpacing {
+    pub letter_spacing: f32,
+    pub line_height_scale: f32,
+}
+
+impl Default for TextSpacing {
+    fn default() -> Self {
+        Self {
+            letter_spacing: 0.0,
+            line_height_scale: 1.25,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Fonts {
     config: FontConfig,
@@ -155,15 +170,40 @@ impl Fonts {
         y: f32,
         size: f32,
         wrap: f32,
+        draw: impl FnMut(&tiny_skia::Path),
+    ) -> (f32, f32) {
+        self.text_with_spacing(text, x, y, size, wrap, TextSpacing::default(), draw)
+    }
+
+    /// 绘制文字（支持自定义字间距与行高倍率），返回排版宽高。
+    pub fn text_with_spacing(
+        &mut self,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        wrap: f32,
+        spacing: TextSpacing,
         mut draw: impl FnMut(&tiny_skia::Path),
     ) -> (f32, f32) {
-        let layout = self.layout(text, x, y, size, wrap, Some(&mut draw));
+        let layout = self.layout(text, x, y, size, wrap, spacing, Some(&mut draw));
         (layout.0, layout.1)
     }
 
     /// 只测量文字：返回 (宽, 高, 光标 x, 光标 y)，坐标相对文字起点。
     pub fn measure(&mut self, text: &str, size: f32, wrap: f32) -> (f32, f32, f32, f32) {
-        self.layout(text, 0.0, 0.0, size, wrap, None)
+        self.measure_with_spacing(text, size, wrap, TextSpacing::default())
+    }
+
+    /// 只测量文字（支持自定义字间距与行高倍率）：返回 (宽, 高, 光标 x, 光标 y)。
+    pub fn measure_with_spacing(
+        &mut self,
+        text: &str,
+        size: f32,
+        wrap: f32,
+        spacing: TextSpacing,
+    ) -> (f32, f32, f32, f32) {
+        self.layout(text, 0.0, 0.0, size, wrap, spacing, None)
     }
 
     fn face_for(&mut self, ch: char) -> Option<usize> {
@@ -212,9 +252,12 @@ impl Fonts {
         y: f32,
         size: f32,
         wrap: f32,
+        spacing: TextSpacing,
         mut draw: Option<&mut dyn FnMut(&tiny_skia::Path)>,
     ) -> (f32, f32, f32, f32) {
-        let line_height = size * 1.25;
+        let line_height = size * spacing.line_height_scale;
+        let extra_leading = ((spacing.line_height_scale - 1.25) * size * 0.5).max(0.0);
+        let letter_spacing = spacing.letter_spacing.max(0.0);
         let (mut cx, mut cy, mut max) = (x, y, x);
         for ch in text.chars() {
             if ch == '\n' {
@@ -224,7 +267,8 @@ impl Fonts {
                 continue;
             }
             let Some(index) = self.face_for(ch) else {
-                cx += size * 0.6;
+                let gap = if cx > x { letter_spacing } else { 0.0 };
+                cx += gap + size * 0.6;
                 continue;
             };
             let (map, index) = &self.faces[index];
@@ -236,17 +280,20 @@ impl Fonts {
             };
             let scale = size / f32::from(face.units_per_em());
             let advance = f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
-            if cx > x && cx + advance > x + wrap {
+            let gap = if cx > x { letter_spacing } else { 0.0 };
+            if cx > x && cx + gap + advance > x + wrap {
                 max = max.max(cx);
                 cx = x;
                 cy += line_height;
+            } else {
+                cx += gap;
             }
             if let Some(draw) = draw.as_mut() {
                 let mut outline = Outline(PathBuilder::new());
                 if face.outline_glyph(id, &mut outline).is_some()
                     && let Some(path) = outline.0.finish()
                 {
-                    let baseline = cy + f32::from(face.ascender()) * scale;
+                    let baseline = cy + extra_leading + f32::from(face.ascender()) * scale;
                     if let Some(path) =
                         path.transform(Transform::from_row(scale, 0.0, 0.0, -scale, cx, baseline))
                     {
@@ -888,5 +935,20 @@ mod tests {
         assert!(!list_en_fonts().is_empty());
         assert!(!list_zh_fonts().is_empty());
         assert!(!list_all_fonts().is_empty());
+    }
+
+    #[test]
+    fn measures_wider_and_taller_with_custom_spacing() {
+        let mut fonts = Fonts::new();
+        let (w0, h0, _, _) = fonts.measure("文字贴图\nBabry", 18.0, f32::INFINITY);
+        let spacing = TextSpacing {
+            letter_spacing: 1.2,
+            line_height_scale: 1.5,
+        };
+        let (w1, h1, _, _) =
+            fonts.measure_with_spacing("文字贴图\nBabry", 18.0, f32::INFINITY, spacing);
+        assert!(w1 > w0 + 3.0);
+        assert!((h1 - 18.0 * 1.5 * 2.0).abs() < 0.01);
+        assert!(h1 > h0);
     }
 }

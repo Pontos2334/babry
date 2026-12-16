@@ -1,5 +1,10 @@
 //! 剪贴板贴图与无 Qt 纯 Rust 文本/HTML 转 PNG 卡片、图片通用加载工具。
-use crate::{clipboard, font::Fonts, shm_image::ShmImage, x11};
+use crate::{
+    clipboard,
+    font::{Fonts, TextSpacing},
+    shm_image::ShmImage,
+    x11,
+};
 use std::{
     fs::{self, OpenOptions},
     io::{BufReader, BufWriter, Read, Seek, Write},
@@ -8,10 +13,7 @@ use std::{
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
 };
-use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Rect,
-    SpreadMode, Transform,
-};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 static PIN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
@@ -524,17 +526,27 @@ fn render_card(
     let mut fonts = Fonts::from_system_config();
     let max_text_logical = (logical_screen.0.max(400) as f32 * 0.55).clamp(240.0, 510.0);
     let max_h_logical = (logical_screen.1.max(300) as f32 * 0.82).clamp(240.0, 1600.0);
-    let font_size = 15.0 * scale;
-    let pad_x = 18.0 * scale;
-    let pad_y = 14.0 * scale;
+    let font_size = 18.0 * scale;
+    let spacing = TextSpacing {
+        letter_spacing: font_size * 0.06,
+        line_height_scale: 1.5,
+    };
+    let pad_x = 20.0 * scale;
+    let pad_y = 16.0 * scale;
     let wrap_px = max_text_logical * scale;
 
-    let line_h = fonts.measure("A", font_size, wrap_px).1;
+    let line_h = fonts
+        .measure_with_spacing("A", font_size, wrap_px, spacing)
+        .1;
     let available = (line_h * lines as f32).min(max_h_logical * scale - pad_y * 2.);
     let normalized = fit_preview(normalized, |text| {
-        fonts.measure(text, font_size, wrap_px).1 <= available + 0.1
+        fonts
+            .measure_with_spacing(text, font_size, wrap_px, spacing)
+            .1
+            <= available + 0.1
     });
-    let (measured_w, measured_h, _, _) = fonts.measure(&normalized, font_size, wrap_px);
+    let (measured_w, measured_h, _, _) =
+        fonts.measure_with_spacing(&normalized, font_size, wrap_px, spacing);
     let card_w = (measured_w.max(font_size * 2.0) + pad_x * 2.0)
         .ceil()
         .clamp((80.0 * scale).ceil(), (wrap_px + pad_x * 2.0).ceil()) as u32;
@@ -543,35 +555,7 @@ fn render_card(
         .clamp((44.0 * scale).ceil(), (max_h_logical * scale).ceil()) as u32;
 
     let mut pixmap = Pixmap::new(card_w, card_h).ok_or("文本卡片尺寸无效")?;
-    let rect = Rect::from_xywh(0.0, 0.0, card_w as f32, card_h as f32).ok_or("矩形无效")?;
-    if let Some(shader) = LinearGradient::new(
-        Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, card_h as f32),
-        vec![
-            GradientStop::new(0.0, Color::from_rgba8(34, 40, 52, 255)),
-            GradientStop::new(1.0, Color::from_rgba8(24, 29, 39, 255)),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    ) {
-        pixmap.fill_rect(
-            rect,
-            &Paint {
-                shader,
-                ..Paint::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
-
-    // 顶部极细高光，贴近原生磨砂/深色卡片质感（最外圈由 Pin 窗口绘 1px 边框）。
-    if let Some(rim) = Rect::from_xywh(1.0, 1.0, (card_w.saturating_sub(2)) as f32, scale.max(1.0))
-    {
-        let mut paint = Paint::default();
-        paint.set_color_rgba8(255, 255, 255, 26);
-        pixmap.fill_rect(rim, &paint, Transform::identity(), None);
-    }
+    pixmap.fill(Color::WHITE);
 
     // 裁剪文本防止超长多行溢出底部内边距。
     let clip_rect = Rect::from_xywh(
@@ -584,7 +568,7 @@ fn render_card(
         anti_alias: true,
         ..Paint::default()
     };
-    text_paint.set_color_rgba8(234, 240, 249, 255);
+    text_paint.set_color_rgba8(0, 0, 0, 255);
     let clip = clip_rect.and_then(|r| {
         let mut pb = PathBuilder::new();
         pb.push_rect(r);
@@ -593,7 +577,7 @@ fn render_card(
     if let Some(clip_path) = clip {
         let mut mask = tiny_skia::Mask::new(card_w, card_h).ok_or("创建裁剪掩码失败")?;
         mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
-        fonts.text(&normalized, pad_x, pad_y, font_size, wrap_px, |path| {
+        fonts.text_with_spacing(&normalized, pad_x, pad_y, font_size, wrap_px, spacing, |path| {
             pixmap.fill_path(
                 path,
                 &text_paint,
@@ -603,7 +587,7 @@ fn render_card(
             );
         });
     } else {
-        fonts.text(&normalized, pad_x, pad_y, font_size, wrap_px, |path| {
+        fonts.text_with_spacing(&normalized, pad_x, pad_y, font_size, wrap_px, spacing, |path| {
             pixmap.fill_path(
                 path,
                 &text_paint,
@@ -709,7 +693,7 @@ mod tests {
         assert!(text.ends_with("内容…"));
         let png = render_card(&"图片".repeat(500), (800, 600), 1.25, 3).unwrap();
         let image = ShmImage::read_png_bytes(&png).unwrap();
-        assert!(image.height() <= 106);
+        assert!(image.height() <= 142);
     }
 
     #[test]
@@ -723,5 +707,13 @@ mod tests {
         assert!(png.starts_with(PNG_MAGIC));
         let shm = ShmImage::read_png_bytes(&png).unwrap();
         assert!(shm.width() >= 100 && shm.height() >= 40);
+        assert_eq!(shm.rgba(0, 0), [255, 255, 255, 255]);
+        let has_dark_text = (0..shm.height()).any(|y| {
+            (0..shm.width()).any(|x| {
+                let [r, g, b, _] = shm.rgba(x, y);
+                r < 40 && g < 40 && b < 40
+            })
+        });
+        assert!(has_dark_text);
     }
 }
