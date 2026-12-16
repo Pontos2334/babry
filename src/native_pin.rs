@@ -505,7 +505,7 @@ pub fn spawn_edit(path: &Path, output: Option<&str>, temp_source: bool) -> Resul
     if let Some(name) = output {
         command.args(["--output", name]);
     }
-    command
+    let mut child = command
         .arg(if temp_source { "--edit-temp" } else { "--edit" })
         .arg(path)
         .stdin(Stdio::null())
@@ -513,6 +513,9 @@ pub fn spawn_edit(path: &Path, output: Option<&str>, temp_source: bool) -> Resul
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("无法启动编辑器: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
@@ -591,12 +594,17 @@ pub fn save_as(path: &Path) -> Result<Option<PathBuf>, String> {
 
 pub fn notify(message: &str) {
     eprintln!("babry: {message}");
-    let _ = Command::new("notify-send")
+    if let Ok(mut child) = Command::new("notify-send")
         .args(["Babry", message])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 fn edges_at(position: (f64, f64), width: u32, height: u32) -> (bool, bool, bool, bool) {

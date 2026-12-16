@@ -37,12 +37,17 @@ impl BabryTray {
     }
 
     fn spawn_cli(&self, arg: &str) {
-        let _ = Command::new(&self.exe)
+        if let Ok(mut child) = Command::new(&self.exe)
             .arg(arg)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
+            .spawn()
+        {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
 }
 
@@ -226,6 +231,42 @@ mod tests {
                     .any(|p| p[0] == 255 && p[1] > 240 && p[2] > 90)
             );
             assert!(pixels.clone().any(|p| p[0] > 0 && p[0] < 255));
+        }
+    }
+
+    #[test]
+    fn tray_spawn_cli_reaps_exited_child() {
+        let tray = BabryTray::new(PathBuf::from("/bin/true"));
+        tray.spawn_cli("--ignored");
+        let self_pid = std::process::id().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let has_zombie = std::fs::read_dir("/proc")
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
+                        return false;
+                    };
+                    let ppid_matches = status
+                        .lines()
+                        .find_map(|l| l.strip_prefix("PPid:"))
+                        .is_some_and(|v| v.trim() == self_pid);
+                    let is_zombie = status
+                        .lines()
+                        .find_map(|l| l.strip_prefix("State:"))
+                        .is_some_and(|v| v.trim_start().starts_with('Z'));
+                    ppid_matches && is_zombie
+                });
+            if !has_zombie {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "托盘启动的子进程退出后残留僵尸进程"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 }

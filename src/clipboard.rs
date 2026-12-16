@@ -96,9 +96,16 @@ fn spawn_x11_clipboard(flag: &str, path: &Path) -> Result<(), String> {
         let _ = BufReader::new(stdout).read_line(&mut line);
         let _ = sender.send(line);
     });
-    match receiver.recv_timeout(Duration::from_secs(3)) {
+    let result = match receiver.recv_timeout(Duration::from_secs(3)) {
         Ok(line) if line.trim() == "ready" => Ok(()),
         Ok(_) => Err("X11 剪贴板进程未能取得所有权".into()),
         Err(_) => Err("X11 剪贴板进程超时".into()),
+    };
+    if result.is_err() {
+        let _ = child.kill();
     }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    result
 }
