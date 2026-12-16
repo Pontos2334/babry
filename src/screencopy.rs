@@ -343,6 +343,310 @@ pub fn capture_selected(name: Option<&str>) -> Result<(OutputInfo, ShmImage), St
     Ok((selected, grabber.grab()?))
 }
 
+struct MultiFrameSlot {
+    info: OutputInfo,
+    formats: Vec<BufferInfo>,
+    chosen: Option<BufferInfo>,
+    image: Option<ShmImage>,
+    pool: Option<WlShmPool>,
+    buffer: Option<WlBuffer>,
+    y_invert: bool,
+    transform: wl_output::Transform,
+    error: Option<String>,
+    done: bool,
+}
+
+impl MultiFrameSlot {
+    fn fail(&mut self, message: impl Into<String>) {
+        self.error = Some(message.into());
+        if let Some(buffer) = self.buffer.take() {
+            buffer.destroy();
+        }
+        if let Some(pool) = self.pool.take() {
+            pool.destroy();
+        }
+        self.image = None;
+        self.done = true;
+    }
+
+    fn allocate_and_copy(
+        &mut self,
+        shm: &wl_shm::WlShm,
+        frame: &ZwlrScreencopyFrameV1,
+        qh: &QueueHandle<MultiCaptureState>,
+    ) {
+        if self.image.is_some() {
+            return;
+        }
+        let Some(info) = self
+            .formats
+            .iter()
+            .copied()
+            .find(|info| order(info.format).is_some_and(|(o, _)| o == ChannelOrder::Bgra))
+            .or_else(|| {
+                self.formats
+                    .iter()
+                    .copied()
+                    .find(|info| order(info.format).is_some())
+            })
+        else {
+            return self.fail("screencopy 未提供可用的 32 位 wl_shm 格式");
+        };
+        let image = match ShmImage::new(info.width, info.height, info.stride) {
+            Ok(image) => image,
+            Err(error) => return self.fail(error),
+        };
+        let pool = shm.create_pool(image.fd(), image.len() as i32, qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            info.width as i32,
+            info.height as i32,
+            info.stride as i32,
+            info.format,
+            qh,
+            (),
+        );
+        frame.copy(&buffer);
+        self.chosen = Some(info);
+        self.image = Some(image);
+        self.pool = Some(pool);
+        self.buffer = Some(buffer);
+    }
+
+    fn finish(&mut self) {
+        let (Some(info), Some(image)) = (self.chosen, self.image.as_mut()) else {
+            return self.fail("截图缓冲区尚未创建");
+        };
+        let (channels, opaque) = order(info.format).unwrap_or((ChannelOrder::Bgra, true));
+        image.normalize(channels, opaque, self.y_invert);
+        image.orient(self.transform as u32 % 4, self.transform as u32 >= 4);
+        if let Some(buffer) = self.buffer.take() {
+            buffer.destroy();
+        }
+        if let Some(pool) = self.pool.take() {
+            pool.destroy();
+        }
+        self.done = true;
+    }
+}
+
+struct MultiCaptureState {
+    registry_state: RegistryState,
+    output_state: OutputState,
+    shm: wl_shm::WlShm,
+    version: u32,
+    slots: Vec<MultiFrameSlot>,
+}
+
+impl OutputHandler for MultiCaptureState {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+}
+
+impl Dispatch<ZwlrScreencopyManagerV1, GlobalData> for MultiCaptureState {
+    fn event(
+        _: &mut Self,
+        _: &ZwlrScreencopyManagerV1,
+        _: zwlr_screencopy_manager_v1::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwlrScreencopyFrameV1, usize> for MultiCaptureState {
+    fn event(
+        state: &mut Self,
+        frame: &ZwlrScreencopyFrameV1,
+        event: zwlr_screencopy_frame_v1::Event,
+        &index: &usize,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        let version = state.version;
+        let shm = state.shm.clone();
+        let Some(slot) = state.slots.get_mut(index) else {
+            return;
+        };
+        match event {
+            zwlr_screencopy_frame_v1::Event::Buffer {
+                format: WEnum::Value(format),
+                width,
+                height,
+                stride,
+            } => {
+                slot.formats.push(BufferInfo {
+                    format,
+                    width,
+                    height,
+                    stride,
+                });
+                if version < 3 {
+                    slot.allocate_and_copy(&shm, frame, qh);
+                }
+            }
+            zwlr_screencopy_frame_v1::Event::BufferDone => {
+                slot.allocate_and_copy(&shm, frame, qh);
+            }
+            zwlr_screencopy_frame_v1::Event::Flags { flags } => {
+                slot.y_invert = matches!(flags, WEnum::Value(f)
+                    if f.contains(zwlr_screencopy_frame_v1::Flags::YInvert));
+            }
+            zwlr_screencopy_frame_v1::Event::Ready { .. } => {
+                slot.finish();
+                frame.destroy();
+            }
+            zwlr_screencopy_frame_v1::Event::Failed => {
+                slot.fail("合成器拒绝了 screencopy 请求");
+                frame.destroy();
+            }
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(MultiCaptureState: ignore wl_shm::WlShm);
+delegate_noop!(MultiCaptureState: ignore WlShmPool);
+delegate_noop!(MultiCaptureState: ignore WlBuffer);
+delegate_output!(MultiCaptureState);
+delegate_registry!(MultiCaptureState);
+impl ProvidesRegistryState for MultiCaptureState {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+    registry_handlers![OutputState];
+}
+
+/// 并发截取所有已启用显示器（若指定了 `name` 或仅有一个显示器，退化为单屏路径）。
+pub fn capture_all(name: Option<&str>) -> Result<Vec<(OutputInfo, ShmImage)>, String> {
+    if name.is_some() {
+        return capture_selected(name).map(|item| vec![item]);
+    }
+    let connection =
+        Connection::connect_to_env().map_err(|error| format!("无法连接 Wayland: {error}"))?;
+    let (globals, mut queue) = registry_queue_init::<MultiCaptureState>(&connection)
+        .map_err(|error| format!("读取 Wayland 全局对象失败: {error}"))?;
+    let qh = queue.handle();
+    let shm: wl_shm::WlShm = globals
+        .bind(&qh, 1..=1, ())
+        .map_err(|error| format!("wl_shm 不可用: {error}"))?;
+    let manager: ZwlrScreencopyManagerV1 = globals
+        .bind(&qh, 1..=3, GlobalData)
+        .map_err(|error| format!("screencopy 协议不可用: {error}"))?;
+    let mut state = MultiCaptureState {
+        registry_state: RegistryState::new(&globals),
+        output_state: OutputState::new(&globals, &qh),
+        shm,
+        version: Proxy::version(&manager),
+        slots: Vec::new(),
+    };
+    queue
+        .roundtrip(&mut state)
+        .map_err(|error| format!("Wayland 输出查询失败: {error}"))?;
+    queue
+        .roundtrip(&mut state)
+        .map_err(|error| format!("Wayland 输出信息不完整: {error}"))?;
+
+    let mut outputs = compositor::wayland_outputs(&state.output_state, None);
+    if outputs.is_empty() {
+        manager.destroy();
+        let _ = queue.flush();
+        return Err("没有启用的显示器".into());
+    }
+    if outputs.len() == 1 {
+        outputs[0].focused = true;
+    } else if let Some(focused) = compositor::focused_name() {
+        for output in &mut outputs {
+            output.focused = output.name == focused;
+        }
+    }
+    if !outputs.iter().any(|o| o.focused) {
+        outputs[0].focused = true;
+    }
+
+    let mut targets = Vec::with_capacity(outputs.len());
+    for info in outputs {
+        let Some(wl_output) = state.output_state.outputs().find(|o| {
+            state
+                .output_state
+                .info(o)
+                .and_then(|meta| meta.name)
+                .as_deref()
+                == Some(info.name.as_str())
+        }) else {
+            continue;
+        };
+        let transform = state
+            .output_state
+            .info(&wl_output)
+            .map(|meta| meta.transform)
+            .unwrap_or(wl_output::Transform::Normal);
+        let index = state.slots.len();
+        state.slots.push(MultiFrameSlot {
+            info,
+            formats: Vec::new(),
+            chosen: None,
+            image: None,
+            pool: None,
+            buffer: None,
+            y_invert: false,
+            transform,
+            error: None,
+            done: false,
+        });
+        targets.push((index, wl_output));
+    }
+    if targets.is_empty() {
+        manager.destroy();
+        let _ = queue.flush();
+        return Err("没有可用的 Wayland 输出".into());
+    }
+
+    for (index, wl_output) in &targets {
+        manager.capture_output(0, wl_output, &qh, *index);
+    }
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    while !state.slots.iter().all(|slot| slot.done) {
+        if !dispatch_until(&mut queue, &mut state, deadline)? && Instant::now() >= deadline {
+            manager.destroy();
+            let _ = queue.flush();
+            return Err("screencopy 超时：合成器 5 秒内没有返回截图".into());
+        }
+    }
+    manager.destroy();
+    let _ = queue.flush();
+
+    let mut first_error = None;
+    let mut captured = Vec::with_capacity(state.slots.len());
+    for slot in state.slots {
+        match (slot.error, slot.image) {
+            (None, Some(image)) => captured.push((slot.info, image)),
+            (Some(err), _) => {
+                if slot.info.focused {
+                    return Err(err);
+                }
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+            (None, None) => {
+                if first_error.is_none() {
+                    first_error = Some("screencopy 没有返回像素".into());
+                }
+            }
+        }
+    }
+    if captured.is_empty() {
+        return Err(first_error.unwrap_or_else(|| "screencopy 没有返回像素".into()));
+    }
+    Ok(captured)
+}
+
 /// 可重复截图的 screencopy 连接；长截图在同一连接上按区域连续取帧。
 pub struct Grabber {
     queue: EventQueue<CaptureState>,

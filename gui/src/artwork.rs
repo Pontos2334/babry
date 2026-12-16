@@ -1,4 +1,4 @@
-//! 紧凑的工具样张。使用 MD3 浅蓝 / 粉 / 绿三色预览画笔与效果。
+//! 紧凑的工具样张。使用单色碳黑与暖陶土/琥珀预览画笔与效果。
 use crate::design::{Theme, strong};
 use gpui::{Bounds, Div, PathBuilder, Window, canvas, div, fill, point, prelude::*, px, rgb, size};
 
@@ -50,7 +50,7 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
                     if key == "eraser" {
                         w.paint_quad(fill(
                             rect(-6., -14., 12., 28.),
-                            rgb(t.hue(0xedf5ff, 0x192332)),
+                            rgb(t.control),
                         ));
                     } else {
                         let ring = width + 8.;
@@ -118,11 +118,11 @@ pub fn tool_sample(key: &'static str, value: u32, t: Theme) -> Div {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .h(px(38.))
-        .rounded(px(10.))
+        .h(px(40.))
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(t.line))
-        .bg(rgb(t.hue(0xedf5ff, 0x192332)))
+        .bg(rgb(t.control))
         .child(drawing)
         .when(matches!(key, "number" | "text"), |d| {
             d.child(strong(

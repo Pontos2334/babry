@@ -3,6 +3,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Region,
+    CaptureTo(PathBuf),
     Nudge(crate::nudge::Nudge),
     Screen,
     Gui,
@@ -114,6 +115,7 @@ where
         if !matches!(
             command,
             Command::Region
+                | Command::CaptureTo(_)
                 | Command::Screen
                 | Command::Pin(_)
                 | Command::PinSurface(_)
@@ -138,6 +140,15 @@ where
     match command.as_str() {
         "--nudge" => crate::nudge::Nudge::parse(&args.collect::<Vec<_>>()).map(Command::Nudge),
         "--region" | "--smart" | "--window" | "-r" | "-w" => ensure_no_extra(args, Command::Region),
+        "--capture" => {
+            let path = args
+                .next()
+                .ok_or_else(|| "--capture 需要输出图片路径".to_string())?;
+            if path.is_empty() || path.starts_with("--") {
+                return Err("--capture 需要有效的输出图片路径".into());
+            }
+            ensure_no_extra(args, Command::CaptureTo(PathBuf::from(path)))
+        }
         "--screen" | "-s" => ensure_no_extra(args, Command::Screen),
         "--pin" => {
             let path = args
@@ -220,7 +231,7 @@ where
 }
 
 pub fn usage() -> &'static str {
-    "用法:\n  babry                    CV 智能区域截图\n  babry --gui              打开图形截图工作台\n  babry --settings         直接打开图形设置页\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --screen           全屏截图后进入编辑\n  babry --nudge move|expand|shrink left|right|up|down [PX]\n                           移动选区、扩展或收回指定边，默认 1 物理像素\n  babry --pin PATH         将图片作为屏幕贴图显示\n  babry --pin-next         贴出选区、剪贴板内容或下一张历史图片\n  babry --sync-shortcuts   同步贴图快捷键到 niri 配置\n  babry --close-pins       关闭本会话所有贴图\n  babry --pin-clipboard    将剪贴板中的图片或文本作为屏幕贴图显示\n  babry --edit PATH        在编辑器中打开并标注已有图片\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图、编辑或贴图\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --list-themes      以 JSON 列出已发现的主题包\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --install-desktop  生成或刷新系统应用快捷方式 (.desktop) 和图标\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图或编辑的保存目录\n  babry --version          显示版本\n  babry --help             显示帮助"
+    "用法:\n  babry                    CV 智能区域截图\n  babry --gui              打开图形截图工作台\n  babry --settings         直接打开图形设置页\n  babry --region           CV 智能区域截图\n  babry --smart            CV 智能区域截图\n  babry --capture PATH     选区确认后直接保存 PNG 到指定路径并退出\n  babry --screen           全屏截图后进入编辑\n  babry --nudge move|expand|shrink left|right|up|down [PX]\n                           移动选区、扩展或收回指定边，默认 1 物理像素\n  babry --pin PATH         将图片作为屏幕贴图显示\n  babry --pin-next         贴出选区、剪贴板内容或下一张历史图片\n  babry --sync-shortcuts   同步贴图快捷键到 niri 配置\n  babry --close-pins       关闭本会话所有贴图\n  babry --pin-clipboard    将剪贴板中的图片或文本作为屏幕贴图显示\n  babry --edit PATH        在编辑器中打开并标注已有图片\n  babry --debug-selection IMAGE DIR\n                           输出 CV 候选图和评分 JSON\n  babry --output NAME      在指定显示器截图、编辑或贴图\n  babry --list-outputs     列出显示器及逻辑尺寸、位置、缩放\n  babry --list-themes      以 JSON 列出已发现的主题包\n  babry --daemon           常驻后台，现有截图命令自动通过 IPC 唤起\n  babry --daemon-status    查询当前会话的后台状态\n  babry --stop-daemon      退出当前会话的后台\n  babry --install-desktop  生成或刷新系统应用快捷方式 (.desktop) 和图标\n  babry --standalone       跳过后台，单次截图后退出（可与 --screen/--output 组合）\n  babry --save-dir PATH    覆盖当前截图或编辑的保存目录\n  babry --version          显示版本\n  babry --help             显示帮助"
 }
 
 #[cfg(test)]
@@ -414,5 +425,25 @@ mod tests {
             parse_args(&["babry", "--install-desktop"]),
             Ok(Command::InstallDesktop)
         );
+        assert_eq!(
+            parse_args(&["babry", "--capture", "/tmp/out.png"]),
+            Ok(Command::CaptureTo(PathBuf::from("/tmp/out.png")))
+        );
+        assert_eq!(
+            parse_args(&["babry", "--output", "DP-1", "--capture", "/tmp/out.png"]),
+            Ok(Command::OnOutput {
+                command: Box::new(Command::CaptureTo(PathBuf::from("/tmp/out.png"))),
+                name: "DP-1".into(),
+            })
+        );
+        for args in [
+            vec!["babry", "--capture"],
+            vec!["babry", "--capture", ""],
+            vec!["babry", "--capture", "--screen"],
+            vec!["babry", "--capture", "/tmp/out.png", "extra"],
+            vec!["babry", "--save-dir", "/tmp", "--capture", "/tmp/out.png"],
+        ] {
+            assert!(parse_args(&args).is_err(), "accepted {args:?}");
+        }
     }
 }

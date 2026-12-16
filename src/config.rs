@@ -635,10 +635,29 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
     Ok(Some(table))
 }
 
+/// 每次贴图时读取是否启用独立浮动窗口模式；未配置时默认开启（支持跨屏拖动与窗口管理）。
+pub fn resolve_pin_window_mode() -> Result<bool, String> {
+    let Some(table) = read_config_table(default_config_path().as_deref())? else {
+        return Ok(true);
+    };
+    let Some(pin) = table.get("pin") else {
+        return Ok(true);
+    };
+    let pin_table = pin.as_table().ok_or("[pin] 必须是配置表")?;
+    let Some(val) = pin_table.get("window_mode") else {
+        return Ok(true);
+    };
+    val.as_bool()
+        .ok_or_else(|| "pin.window_mode 必须为布尔值".into())
+}
+
 /// 一次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
+#[derive(Clone)]
 pub struct EditorSettings {
     pub hover_mask: bool,
+    pub follow_pointer: bool,
     pub pin_history: bool,
+    pub pin_window_mode: bool,
     pub text_lines: usize,
     pub shortcuts: crate::shortcuts::Shortcuts,
     pub tools: ToolsConfig,
@@ -653,7 +672,9 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             hover_mask: false,
+            follow_pointer: true,
             pin_history: true,
+            pin_window_mode: true,
             text_lines: 8,
             shortcuts: Default::default(),
             tools: ToolsConfig::default(),
@@ -715,7 +736,9 @@ impl EditorSettings {
         shortcuts.validate()?;
         let settings = Self {
             hover_mask: flag("capture", "hover_mask", false)?,
+            follow_pointer: flag("capture", "follow_pointer", true)?,
             pin_history: flag("pin", "history", true)?,
+            pin_window_mode: flag("pin", "window_mode", true)?,
             text_lines: match option("pin", "text_lines")?.map(toml::Value::as_integer) {
                 None => 8,
                 Some(Some(n @ (3 | 8 | 16))) => n as usize,
@@ -1701,6 +1724,36 @@ default = 6
             assert!(
                 read_theme_id(Some(&config_path)).is_err(),
                 "accepted invalid theme config: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_monitor_and_pin_window_mode_default_true_and_validate() {
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+
+        let (defaults, _) = EditorSettings::read(Some(&config_path), None, false).unwrap();
+        assert!(defaults.follow_pointer);
+        assert!(defaults.pin_window_mode);
+
+        fs::write(
+            &config_path,
+            "[capture]\nfollow_pointer = false\n[pin]\nwindow_mode = false\n",
+        )
+        .unwrap();
+        let (disabled, _) = EditorSettings::read(Some(&config_path), None, false).unwrap();
+        assert!(!disabled.follow_pointer);
+        assert!(!disabled.pin_window_mode);
+
+        for invalid in [
+            "[capture]\nfollow_pointer = 'yes'\n",
+            "[pin]\nwindow_mode = 1\n",
+        ] {
+            fs::write(&config_path, invalid).unwrap();
+            assert!(
+                EditorSettings::read(Some(&config_path), None, false).is_err(),
+                "accepted invalid config: {invalid}"
             );
         }
     }

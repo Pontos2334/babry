@@ -137,14 +137,14 @@ fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
         RectPx::new(l, t, (r - l + 1) as u32, (b - t + 1) as u32)
     }
     let full = RectPx::new(0, 0, image.width(), image.height());
-    let rail = bounds(image, full, [246, 247, 250]);
-    let page = bounds(image, full, [253, 253, 254]);
-    let selected = bounds(image, rail, [231, 234, 255]);
-    let scale = ((f64::from(selected.height) / 38.) * 12.).round() / 12.;
+    let rail = bounds(image, full, [244, 243, 240]);
+    let page = bounds(image, full, [250, 249, 247]);
+    let selected = bounds(image, rail, [230, 228, 223]);
+    let scale = ((f64::from(selected.height) / 40.) * 12.).round() / 12.;
     assert!((0.9..=4.).contains(&scale));
     let w = f64::from(page.right() - rail.x) / scale;
     assert!(
-        (f64::from(rail.width) / scale - if w < 665. { 131. } else { 173. }).abs() < 2.,
+        (f64::from(rail.width) / scale - if w < 680. { 139. } else { 187. }).abs() < 2.,
         "左栏没有独立占据预期宽度"
     );
     (
@@ -162,7 +162,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     for y in area.y as u32..area.bottom() as u32 {
         let mut run = 0;
         for x in area.x as u32..area.right() as u32 {
-            if image.rgba(x, y)[..3] == [48, 52, 66] {
+            if image.rgba(x, y)[..3] == [46, 45, 43] {
                 run += 1;
                 if run > best.0 {
                     best = (run, x, y);
@@ -175,7 +175,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     assert!(best.0 > area.width / 2, "没有找到深色模式的滑轨");
     let (_, r, y) = best;
     let l = (area.x as u32..r)
-        .find(|&x| image.rgba(x, y)[..3] == [157, 170, 255])
+        .find(|&x| image.rgba(x, y)[..3] == [240, 238, 235])
         .expect("没有找到滑轨起点");
     (l, r, y)
 }
@@ -299,7 +299,7 @@ fn gpui_settings_capture_and_memory() {
             (origin.0 + (rail + 5.) * origin.2) as u32,
             (origin.1 + 86. * origin.2) as u32
         )[..3],
-        [30, 32, 41]
+        [27, 27, 27]
     );
     desk.click(nav(85.));
     pause(160);

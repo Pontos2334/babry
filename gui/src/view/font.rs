@@ -189,7 +189,8 @@ impl Center {
                 col()
                     .min_w_0()
                     .flex_1()
-                    .child(strong(title, 14., t.ink))
+                    .gap(px(2.))
+                    .child(medium(title, 14., t.ink))
                     .child(text(current.unwrap_or("跟随系统").to_owned(), 12., t.muted).truncate()),
             )
             .when(current.is_some(), |r| {
@@ -372,9 +373,9 @@ impl Center {
         }
 
         col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(10.))
+            .gap(px(10.))
+            .px(px(20.))
+            .py(px(12.))
             .bg(rgb(t.paper))
             .border_t_1()
             .border_color(rgb(t.line))

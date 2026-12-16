@@ -38,7 +38,7 @@ fn preview(mode: Appearance) -> Div {
             .bg(rgb(color))
     };
     let pane = |t: Theme, first: bool| {
-        let shade = t.hue(0xdde2ed, 0x485062);
+        let shade = t.hue(0xdcdad5, 0x454440);
         col()
             .flex_1()
             .h_full()
@@ -54,7 +54,7 @@ fn preview(mode: Appearance) -> Div {
                             div()
                                 .size(px(4.))
                                 .rounded_full()
-                                .bg(rgb(t.hue(0xc3cbdc, 0x596477)))
+                                .bg(rgb(t.hue(0xc6c3bc, 0x5c5a55)))
                         }))
                     }),
             )
@@ -71,7 +71,13 @@ fn preview(mode: Appearance) -> Div {
                                 .px(px(4.))
                                 .pt(px(6.))
                                 .bg(rgb(t.rail))
-                                .child(div().w_full().h(px(7.)).rounded(px(2.)).bg(rgb(t.accent)))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(7.))
+                                        .rounded_full()
+                                        .bg(rgb(t.accent)),
+                                )
                                 .child(line(shade, 0.75))
                                 .child(line(shade, 0.9)),
                         )
@@ -84,7 +90,7 @@ fn preview(mode: Appearance) -> Div {
                             .when(first, |d| d.pl(px(6.)))
                             .when(!first, |d| d.pr(px(6.)))
                             .child(line(
-                                t.hue(0x9ba7c0, 0x8791aa),
+                                t.hue(0x9b9993, 0x8a8882),
                                 if first { 1. } else { 0.30 },
                             ))
                             .child(line(shade, if first { 1. } else { 0.91 }))
@@ -94,17 +100,17 @@ fn preview(mode: Appearance) -> Div {
     };
     row()
         .w_full()
-        .h(px(82.))
-        .rounded(px(7.))
+        .h(px(86.))
+        .rounded(px(10.))
         .overflow_hidden()
         .px(px(12.))
         .pt(px(12.))
-        .bg(rgb(left.hue(0xdfe6fc, 0x3e4766)))
+        .bg(rgb(left.hue(0xe9e7e2, 0x2b2a28)))
         .child(
             row()
                 .size_full()
                 .shadow_sm()
-                .rounded_t(px(6.))
+                .rounded_t(px(7.))
                 .overflow_hidden()
                 .child(pane(left, true))
                 .child(pane(right, false)),
@@ -113,7 +119,7 @@ fn preview(mode: Appearance) -> Div {
 
 impl Center {
     pub(super) fn appearance_options(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
-        row().w_full().gap(px(12.)).children(
+        row().w_full().gap(px(14.)).children(
             [
                 ("theme-system", "跟随系统", Appearance::System),
                 ("theme-light", "浅色", Appearance::Light),
@@ -127,23 +133,23 @@ impl Center {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
-                    .p(px(5.))
-                    .rounded(px(11.))
+                    .gap(px(10.))
+                    .p(px(7.))
+                    .rounded(px(16.))
                     .border_color(rgb(if on { t.accent } else { t.line }))
-                    .bg(rgb(if on { t.tint } else { t.surface }))
-                    .hover(move |d| d.border_color(rgb(t.accent)))
+                    .bg(rgb(t.surface))
+                    .hover(move |d| d.border_color(rgb(t.muted)))
                     .child(preview(mode))
                     .child(
                         row()
                             .justify_between()
                             .px(px(6.))
                             .pb(px(4.))
-                            .child(strong(title, 13., if on { t.on_tint } else { t.ink }))
+                            .child(medium(title, 13., t.ink))
                             .child(
                                 row()
                                     .justify_center()
-                                    .size(px(15.))
+                                    .size(px(18.))
                                     .rounded_full()
                                     .border_1()
                                     .border_color(rgb(if on { t.accent } else { t.line }))
@@ -246,14 +252,14 @@ impl Center {
                         };
                         row()
                             .justify_center()
-                            .min_w(px(27.))
-                            .h(px(27.))
-                            .px(px(8.))
-                            .rounded(px(6.))
+                            .min_w(px(30.))
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(8.))
                             .border_1()
-                            .border_color(rgb(t.line))
-                            .bg(rgb(t.rail))
-                            .child(strong(
+                            .border_color(rgb(if listening { t.accent } else { t.line }))
+                            .bg(rgb(t.control))
+                            .child(medium(
                                 name.to_owned(),
                                 12.5,
                                 if listening { t.on_tint } else { t.ink },

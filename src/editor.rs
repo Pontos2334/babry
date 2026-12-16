@@ -69,19 +69,46 @@ use std::{
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 
+pub struct ExtraScreen {
+    pub source: Arc<ShmImage>,
+    pub output_info: compositor::OutputInfo,
+    pub seeds: Vec<compositor::WindowSeed>,
+}
+
 pub struct Session {
     pub source: Arc<ShmImage>,
     pub direct_edit: bool,
     pub canvas: bool,
     pub save_dir: PathBuf,
+    pub capture_to: Option<PathBuf>,
     pub output: Option<String>,
     pub logical: (u32, u32),
     pub selection: RectPx,
     /// 后台线程完成分析后送达；`None` 表示直接编辑全屏。
     pub candidates: Option<smart_select::Pending>,
+    /// 当前活跃屏幕的窗口种子，切回时可直接复用。
+    pub seeds: Vec<compositor::WindowSeed>,
     /// 长截图需要输出的逻辑尺寸、位置和缩放。
     pub output_info: Option<compositor::OutputInfo>,
+    /// 多显示器联动时的其余屏幕快照与窗口种子。
+    pub extra_screens: Vec<ExtraScreen>,
     pub settings: config::EditorSettings,
+}
+
+struct ScreenSurface {
+    info: Option<compositor::OutputInfo>,
+    output_name: Option<String>,
+    source: Arc<ShmImage>,
+    logical: (u32, u32),
+    layer: LayerSurface,
+    viewport: wp_viewport::WpViewport,
+    backdrop_pool: Option<wl_shm_pool::WlShmPool>,
+    backdrop_buffer: Option<WlBuffer>,
+    configured: bool,
+    seeds: Vec<compositor::WindowSeed>,
+    candidates_ready: Option<Vec<smart_select::Candidate>>,
+    candidates_pending: Option<smart_select::Pending>,
+    _output: Option<BoundOutput>,
 }
 
 /// 长图画布轮换两块 wl_shm，保留每块中未变化的底图。
@@ -96,8 +123,9 @@ pub struct NativeEditor {
     seat_state: SeatState,
     output_state: OutputState,
     shm: Shm,
-    layer: LayerSurface,
-    viewport: wp_viewport::WpViewport,
+    screens: Vec<ScreenSurface>,
+    active: usize,
+    follow_pointer: bool,
     parts: Option<(
         CompositorState,
         SubcompositorState,
@@ -139,7 +167,6 @@ pub struct NativeEditor {
     frame_requested: Instant,
     started: Instant,
     presented: bool,
-    _output: Option<BoundOutput>,
 }
 
 struct BrushCursor {
@@ -195,32 +222,100 @@ impl NativeEditor {
         let output_state = OutputState::new(&globals, &qh);
         let registry_state = RegistryState::new(&globals);
         let seat_state = SeatState::new(&globals, &qh);
-        // 把覆盖层绑定到截图所在的输出，多显示器时不会出现在错误屏幕。
-        let output = session
-            .output
-            .as_deref()
-            .map(|name| compositor::bind_known_output(&connection, &globals, name))
-            .transpose()?;
         let brush = BrushCursor {
             surface: compositor.create_surface(&qh),
             pool: None,
             buffer: None,
             key: None,
         };
-        let surface = compositor.create_surface(&qh);
-        let viewport = viewporter.get_viewport(&surface, &qh, ());
-        let layer = shell.create_layer_surface(
-            &qh,
-            surface,
-            Layer::Overlay,
-            Some("babry"),
-            output.as_ref().map(|binding| &binding.output),
-        );
-        layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer.set_exclusive_zone(-1);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        layer.set_size(0, 0);
-        layer.commit();
+        let make_backdrop = |source: &ShmImage| {
+            let pool = shm
+                .wl_shm()
+                .create_pool(source.fd(), source.len() as i32, &qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                source.width() as i32,
+                source.height() as i32,
+                source.stride() as i32,
+                wl_shm::Format::Xrgb8888,
+                &qh,
+                (),
+            );
+            (pool, buffer)
+        };
+        let create_screen = |info: Option<compositor::OutputInfo>,
+                             output_name: Option<String>,
+                             source: Arc<ShmImage>,
+                             logical: (u32, u32),
+                             seeds: Vec<compositor::WindowSeed>,
+                             with_backdrop: bool|
+         -> Result<ScreenSurface, String> {
+            let bound = output_name
+                .as_deref()
+                .map(|name| compositor::bind_known_output(&connection, &globals, name))
+                .transpose()?;
+            let surface = compositor.create_surface(&qh);
+            let viewport = viewporter.get_viewport(&surface, &qh, ());
+            let layer = shell.create_layer_surface(
+                &qh,
+                surface,
+                Layer::Overlay,
+                Some("babry"),
+                bound.as_ref().map(|binding| &binding.output),
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_exclusive_zone(-1);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer.set_size(0, 0);
+            layer.commit();
+            let (backdrop_pool, backdrop_buffer) = if with_backdrop {
+                let (p, b) = make_backdrop(&source);
+                (Some(p), Some(b))
+            } else {
+                (None, None)
+            };
+            Ok(ScreenSurface {
+                info,
+                output_name,
+                source,
+                logical,
+                layer,
+                viewport,
+                backdrop_pool,
+                backdrop_buffer,
+                configured: false,
+                seeds,
+                candidates_ready: None,
+                candidates_pending: None,
+                _output: bound,
+            })
+        };
+
+        let mut screens = Vec::with_capacity(1 + session.extra_screens.len());
+        screens.push(create_screen(
+            session.output_info.clone(),
+            session.output.clone(),
+            session.source.clone(),
+            session.logical,
+            session.seeds,
+            !session.canvas,
+        )?);
+        for extra in session.extra_screens {
+            let logical = (extra.output_info.width, extra.output_info.height);
+            let name = extra.output_info.name.clone();
+            if let Ok(screen) = create_screen(
+                Some(extra.output_info),
+                Some(name),
+                extra.source,
+                logical,
+                extra.seeds,
+                true,
+            ) {
+                screens.push(screen);
+            }
+        }
+
+        let follow_pointer = session.settings.follow_pointer;
         let scale = session
             .output_info
             .as_ref()
@@ -245,6 +340,7 @@ impl NativeEditor {
             direct_edit: session.direct_edit,
             canvas: session.canvas,
             save_dir: session.save_dir,
+            capture_to: session.capture_to,
             output: session.output,
             candidates: session.candidates,
             settings: session.settings,
@@ -267,8 +363,9 @@ impl NativeEditor {
             seat_state,
             output_state,
             shm,
-            layer,
-            viewport,
+            screens,
+            active: 0,
+            follow_pointer,
             parts: if soft.is_some() {
                 None
             } else {
@@ -304,7 +401,6 @@ impl NativeEditor {
             frame_requested: Instant::now(),
             started,
             presented: false,
-            _output: output,
         };
         while !editor.core.exit {
             let deadline = if editor.capture.is_some() {
@@ -351,6 +447,133 @@ impl NativeEditor {
 }
 
 impl NativeEditor {
+    fn active_screen(&self) -> &ScreenSurface {
+        &self.screens[self.active]
+    }
+
+    fn activate_scene(&mut self, connection: &Connection, qh: &QueueHandle<Self>) {
+        if self.configured || self.scene.is_some() {
+            return;
+        }
+        let logical = self.screens[self.active].logical;
+        self.core.logical = logical;
+        self.screens[self.active]
+            .viewport
+            .set_destination(logical.0 as i32, logical.1 as i32);
+        let Some((compositor, subcompositor, viewporter)) = self.parts.take() else {
+            return;
+        };
+        match Scene::new(
+            connection,
+            compositor,
+            subcompositor,
+            viewporter,
+            &self.shm,
+            self.screens[self.active].layer.wl_surface(),
+            &self.core.source,
+            self.core.logical,
+            self.core.ui.dark,
+            &self.core.ui.hud,
+            qh,
+        ) {
+            Ok(scene) => {
+                self.core.ui.grid = scene.grid();
+                self.scene = Some(scene);
+                self.configured = true;
+                self.core.dirty = true;
+                if let Err(error) = self.draw(qh) {
+                    eprintln!("babry: {error}");
+                    self.core.exit = true;
+                }
+            }
+            Err(error) => {
+                eprintln!("babry: {error}");
+                self.core.exit = true;
+            }
+        }
+    }
+
+    fn switch_screen(
+        &mut self,
+        next: usize,
+        pointer: Option<(f64, f64)>,
+        connection: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if next == self.active || next >= self.screens.len() || self.soft.is_some() {
+            return;
+        }
+        let prev = self.active;
+        if let Some(scene) = self.scene.take() {
+            let (compositor, subcompositor, viewporter) = scene.destroy();
+            self.parts = Some((compositor, subcompositor, viewporter));
+        }
+        // 旧屏立刻恢复无遮罩的静态截图，不保留残余选区框或工具栏。
+        {
+            let old = &mut self.screens[prev];
+            old.viewport
+                .set_destination(old.logical.0 as i32, old.logical.1 as i32);
+            if let Some(buf) = &old.backdrop_buffer {
+                let surface = old.layer.wl_surface();
+                surface.attach(Some(buf), 0, 0);
+                surface.damage_buffer(0, 0, old.source.width() as i32, old.source.height() as i32);
+            }
+            old.layer.commit();
+        }
+        let (source, logical, output_name, info, selection, ready, pending) = {
+            let screen = &mut self.screens[next];
+            let full = RectPx::new(0, 0, screen.source.width(), screen.source.height());
+            let selection = screen
+                .seeds
+                .first()
+                .map(|seed| seed.preferred)
+                .unwrap_or(full);
+            let ready = screen.candidates_ready.take();
+            let pending = if ready.is_some() {
+                screen.candidates_pending.take()
+            } else if let Some(pending) = screen.candidates_pending.take() {
+                Some(pending)
+            } else {
+                let image = screen.source.clone();
+                let seeds = screen.seeds.clone();
+                smart_select::Pending::spawn(seeds, move |seeds| {
+                    smart_select::detect_windows(&image, seeds)
+                })
+                .ok()
+            };
+            (
+                screen.source.clone(),
+                screen.logical,
+                screen.output_name.clone(),
+                screen.info.clone(),
+                selection,
+                ready,
+                pending,
+            )
+        };
+        let (old_candidates, old_pending) = self.core.switch_screen(
+            source,
+            logical,
+            output_name,
+            selection,
+            ready,
+            pending,
+            pointer,
+        );
+        if old_pending.is_some() {
+            self.screens[prev].candidates_pending = old_pending;
+        } else if !old_candidates.is_empty() {
+            self.screens[prev].candidates_ready = Some(old_candidates);
+        }
+        self.active = next;
+        self.output_info = info;
+        self.configured = false;
+        self.frame_pending = false;
+        if self.screens[next].configured {
+            self.activate_scene(connection, qh);
+        }
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
         self.core.poll_candidates();
         self.core.poll_jobs();
@@ -431,9 +654,10 @@ impl NativeEditor {
         let animating = scene.animating();
         self.core.dirty = !complete || banner_changed || animating;
         if changed || banner_changed || !self.presented || animating {
-            let surface = self.layer.wl_surface();
+            let layer = &self.active_screen().layer;
+            let surface = layer.wl_surface();
             surface.frame(qh, surface.clone());
-            self.layer.commit();
+            layer.commit();
             self.frame_pending = true;
             self.frame_requested = Instant::now();
         }
@@ -469,10 +693,15 @@ impl NativeEditor {
         let capture = Capture::start(info, selection, self.core.physical)?;
         // 子表面场景显示的是冻结的截图；换成透明的整帧合成，露出下方实时窗口。
         if let Some(scene) = self.scene.take() {
-            let (compositor, viewporter) = scene.destroy();
+            let (compositor, _subcompositor, viewporter) = scene.destroy();
             self.compositor = Some(compositor);
             self.viewporter = Some(viewporter);
         }
+        // 长截图期间释放其余显示器的遮罩层，仅保留当前屏幕的透明覆盖层。
+        let active_screen = self.screens.swap_remove(self.active);
+        self.screens.clear();
+        self.screens.push(active_screen);
+        self.active = 0;
         // 原主表面挂着不透明的截图缓冲区，合成器会据此跳过下方窗口的绘制；
         // 换一个新的透明主表面，旧表面随之销毁。
         let (Some(compositor), Some(viewporter)) = (&self.compositor, &self.viewporter) else {
@@ -485,16 +714,18 @@ impl NativeEditor {
             surface,
             Layer::Overlay,
             Some("babry"),
-            self._output.as_ref().map(|binding| &binding.output),
+            self.screens[0]._output.as_ref().map(|binding| &binding.output),
         );
         layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.set_size(0, 0);
         layer.commit();
-        self.viewport.destroy();
-        self.viewport = viewport;
-        self.layer = layer;
+        self.screens[0].viewport.destroy();
+        self.screens[0].viewport = viewport;
+        self.screens[0].layer = layer;
+        self.screens[0].backdrop_buffer = None;
+        self.screens[0].backdrop_pool = None;
         // 等新表面 configure 后再画。
         self.configured = false;
         self.frame_pending = false;
@@ -509,7 +740,8 @@ impl NativeEditor {
         self.core.begin_capture(capture.status());
         self.capture = Some(capture);
         // 不再抢键盘，用户也可以用 PageDown/空格滚动页面。
-        self.layer
+        self.screens[0]
+            .layer
             .set_keyboard_interactivity(KeyboardInteractivity::None);
         self.core.dirty = true;
         Ok(())
@@ -521,9 +753,9 @@ impl NativeEditor {
         };
         let result = capture.finish(&mut self.core);
         // 无论成功与否都恢复正常输入；失败时退回原截图的冻结画面。
-        self.layer
-            .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-        self.layer.wl_surface().set_input_region(None);
+        let layer = &self.active_screen().layer;
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        layer.wl_surface().set_input_region(None);
         if let Some(soft) = self.soft.as_mut() {
             soft.cache.invalidate();
         }
@@ -554,7 +786,8 @@ impl NativeEditor {
                 (b.y + b.height).ceil() as i32 - y,
             );
         }
-        self.layer
+        self.active_screen()
+            .layer
             .wl_surface()
             .set_input_region(Some(region.wl_region()));
     }
@@ -618,7 +851,8 @@ impl NativeEditor {
         let Some(soft) = self.soft.as_mut() else {
             return Ok(());
         };
-        let surface = self.layer.wl_surface();
+        let layer = &self.screens[self.active].layer;
+        let surface = layer.wl_surface();
         soft.buffers[index]
             .attach_to(surface)
             .map_err(|e| format!("附加画布缓冲区失败: {e:?}"))?;
@@ -626,7 +860,7 @@ impl NativeEditor {
             surface.damage_buffer(dirty.x, dirty.y, dirty.width as i32, dirty.height as i32);
         }
         surface.frame(qh, surface.clone());
-        self.layer.commit();
+        layer.commit();
         self.frame_pending = true;
         self.frame_requested = Instant::now();
         self.core.dirty = false;
@@ -640,11 +874,11 @@ impl NativeEditor {
             && self.core.ui.picker.input.is_none()
             && self.ime_focus;
         if lower != self.ime_layer {
-            self.layer
-                .set_layer(if lower { Layer::Top } else { Layer::Overlay });
             self.ime_layer = lower;
+            let layer = &self.screens[self.active].layer;
+            layer.set_layer(if lower { Layer::Top } else { Layer::Overlay });
             // 同步主表面状态，输入法候选窗和状态提示始终显示在编辑器上方。
-            self.layer.commit();
+            layer.commit();
         }
         let Some(text_input) = &self.text_input else {
             return;
@@ -953,17 +1187,73 @@ impl NativeEditor {
 impl PointerHandler for NativeEditor {
     fn pointer_frame(
         &mut self,
-        _: &Connection,
+        connection: &Connection,
         qh: &QueueHandle<Self>,
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
         for event in events {
-            if event.surface != *self.layer.wl_surface() {
+            let Some(screen_idx) = self
+                .screens
+                .iter()
+                .position(|screen| *screen.layer.wl_surface() == event.surface)
+            else {
                 continue;
-            }
+            };
             // 指针事件中的 Shift 状态影响直线吸附，先同步修饰键。
             self.sync_modifiers();
+            if screen_idx != self.active {
+                let can_hover = self.follow_pointer
+                    && !self.core.ui.editing
+                    && self.core.pointer_drag.is_none()
+                    && !self.core.capturing
+                    && !self.core.canvas
+                    && !self.core.is_exporting();
+                let can_click = !self.core.capturing
+                    && !self.core.canvas
+                    && !self.core.is_exporting()
+                    && self.core.pointer_drag.is_none()
+                    && self.core.marks.is_empty();
+                match event.kind {
+                    PointerEventKind::Enter { serial } => {
+                        self.cursor_serial = serial;
+                        self.cursor_shape = None;
+                        self.brush.key = None;
+                        if can_hover {
+                            self.switch_screen(screen_idx, Some(event.position), connection, qh);
+                            self.update_cursor(event.position);
+                        } else if let Some(device) = &self.cursor_device {
+                            let idle = if can_click {
+                                Shape::Crosshair
+                            } else {
+                                Shape::Default
+                            };
+                            device.set_shape(serial, idle);
+                            self.cursor_shape = Some(idle);
+                        }
+                    }
+                    PointerEventKind::Motion { .. } => {
+                        if can_hover {
+                            self.switch_screen(screen_idx, Some(event.position), connection, qh);
+                            self.update_cursor(event.position);
+                        }
+                    }
+                    PointerEventKind::Press { button: LEFT, .. } => {
+                        if can_click {
+                            self.switch_screen(screen_idx, Some(event.position), connection, qh);
+                            self.core.handle_press(event.position);
+                            self.update_cursor(event.position);
+                        }
+                    }
+                    PointerEventKind::Press { button: RIGHT, .. } => {
+                        if !self.core.ui.editing && !self.core.capturing {
+                            self.core.right_press();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             match event.kind {
                 PointerEventKind::Enter { serial } => {
                     self.cursor_serial = serial;
@@ -1002,65 +1292,66 @@ impl PointerHandler for NativeEditor {
 }
 
 impl LayerShellHandler for NativeEditor {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.core.exit = true;
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .screens
+            .get(self.active)
+            .is_some_and(|screen| screen.layer == *layer)
+        {
+            self.core.exit = true;
+        }
     }
     fn configure(
         &mut self,
         connection: &Connection,
         qh: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        let Some(idx) = self.screens.iter().position(|screen| screen.layer == *layer) else {
+            return;
+        };
+        let (w, h) = configure.new_size;
+        if w > 0 && h > 0 {
+            self.screens[idx].logical = (w, h);
+        }
+        let logical = self.screens[idx].logical;
+        self.screens[idx]
+            .viewport
+            .set_destination(logical.0 as i32, logical.1 as i32);
+        let first_configure = !self.screens[idx].configured;
+        self.screens[idx].configured = true;
+
+        if idx != self.active {
+            if first_configure {
+                let screen = &self.screens[idx];
+                if let Some(buf) = &screen.backdrop_buffer {
+                    let surface = screen.layer.wl_surface();
+                    surface.attach(Some(buf), 0, 0);
+                    surface.damage_buffer(
+                        0,
+                        0,
+                        screen.source.width() as i32,
+                        screen.source.height() as i32,
+                    );
+                }
+                screen.layer.commit();
+            }
+            return;
+        }
         if self.configured {
             return;
         }
         if self.soft.is_some() {
-            self.viewport
+            self.active_screen()
+                .viewport
                 .set_destination(self.core.logical.0 as i32, self.core.logical.1 as i32);
             self.configured = true;
             self.core.dirty = true;
-            let _ = connection;
             return;
         }
-        let (w, h) = configure.new_size;
-        if w > 0 && h > 0 {
-            self.core.logical = (w, h);
-        }
-        self.viewport
-            .set_destination(self.core.logical.0 as i32, self.core.logical.1 as i32);
-        let Some((compositor, subcompositor, viewporter)) = self.parts.take() else {
-            return;
-        };
-        match Scene::new(
-            connection,
-            compositor,
-            subcompositor,
-            viewporter,
-            &self.shm,
-            self.layer.wl_surface(),
-            &self.core.source,
-            self.core.logical,
-            self.core.ui.dark,
-            &self.core.ui.hud,
-            qh,
-        ) {
-            Ok(scene) => {
-                self.core.ui.grid = scene.grid();
-                self.scene = Some(scene);
-                self.configured = true;
-                self.core.dirty = true;
-                if let Err(error) = self.draw(qh) {
-                    eprintln!("babry: {error}");
-                    self.core.exit = true;
-                }
-            }
-            Err(error) => {
-                eprintln!("babry: {error}");
-                self.core.exit = true;
-            }
-        }
+        self.activate_scene(connection, qh);
     }
 }
 
@@ -1116,7 +1407,10 @@ impl Dispatch<ZwpTextInputV3, ()> for NativeEditor {
     ) {
         match event {
             zwp_text_input_v3::Event::Enter { surface } => {
-                state.ime_focus = surface == *state.layer.wl_surface();
+                state.ime_focus = state
+                    .screens
+                    .iter()
+                    .any(|screen| *screen.layer.wl_surface() == surface);
                 state.ime_enabled = false;
                 state.core.dirty = true;
             }

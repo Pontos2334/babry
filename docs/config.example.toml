@@ -14,10 +14,12 @@ save_dir = "~/Pictures/Babry"
 
 [capture]
 hover_mask = false       # 悬停选区时保留原亮度，改为 true 可提前压暗选区外
+follow_pointer = true    # 多屏截图时，鼠标移入其他显示器立即切换焦点；改为 false 需点击切换
 
 [pin]
 history = true           # 当前剪贴板之后，依次贴出 cliphist 图片和已保存的截图
 text_lines = 8           # 文字贴图最多显示 3、8 或 16 行，自动换行也计入
+window_mode = true       # 以独立浮动窗口显示，支持跨屏拖动与 niri 窗口管理；改为 false 改为单屏置顶悬浮层
 
 # 设为空字符串可禁用。手动修改全局键后，运行 babry --sync-shortcuts 同步到 niri。
 [shortcuts]

@@ -41,6 +41,7 @@ pub struct Session {
     pub direct_edit: bool,
     pub canvas: bool,
     pub save_dir: PathBuf,
+    pub capture_to: Option<PathBuf>,
     pub candidates: Option<smart_select::Pending>,
     pub settings: config::EditorSettings,
 }
@@ -362,6 +363,7 @@ pub fn run(session: Session) -> Result<(), String> {
         direct_edit: session.direct_edit,
         canvas: session.canvas,
         save_dir: session.save_dir,
+        capture_to: session.capture_to,
         output: Some(output.name.clone()),
         candidates: session.candidates,
         settings: session.settings,

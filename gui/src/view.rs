@@ -325,21 +325,21 @@ impl Center {
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(10.))
-                .h(px(if compact { 31. } else { 38. }))
-                .px(px(10.))
-                .rounded(px(8.))
+                .gap(px(12.))
+                .h(px(if compact { 34. } else { 40. }))
+                .px(px(14.))
+                .rounded_full()
                 .when(on, |s| s.bg(rgb(t.tint)))
                 .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
                 .child(page.icon().draw(17., if on { t.on_tint } else { t.muted }))
                 .child(if on {
-                    strong(page.title(), 14., t.on_tint)
+                    medium(page.title(), 13.5, t.on_tint)
                 } else {
-                    text(page.title(), 14., t.ink)
+                    text(page.title(), 13.5, t.ink)
                 })
                 .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
         };
-        let group_name = |s| text(s, 11.5, t.muted).px(px(10.)).mb(px(4.));
+        let group_name = |s| medium(s, 11.5, t.muted).px(px(14.)).mb(px(4.));
         col()
             .flex_none()
             .h_full()
@@ -347,27 +347,27 @@ impl Center {
             .bg(rgb(t.rail))
             .border_r_1()
             .border_color(rgb(t.line))
-            .px(px(10.))
-            .pt(px(if compact { 8. } else { 16. }))
-            .gap(px(3.))
+            .px(px(12.))
+            .pt(px(if compact { 10. } else { 20. }))
+            .gap(px(4.))
             .child(
                 row()
                     .flex_none()
-                    .h(px(32.))
-                    .px(px(6.))
-                    .gap(px(8.))
-                    .mb(px(14.))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .gap(px(10.))
+                    .mb(px(16.))
                     .child(
                         gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
                             crate::icons::LOGO.into(),
                         )))
-                        .size(px(30.))
+                        .size(px(28.))
                         .flex_none(),
                     )
-                    .child(strong("Babry", 19., t.ink)),
+                    .child(strong("Babry", 18.5, t.ink)),
             )
             .child(nav(Page::Home))
-            .when(!compact, |d| d.child(div().h(px(16.)).flex_none()))
+            .when(!compact, |d| d.child(div().h(px(18.)).flex_none()))
             .child(group_name("偏好设置"))
             .child(nav(Page::General))
             .child(nav(Page::Capture))
@@ -379,21 +379,21 @@ impl Center {
             .child(
                 row()
                     .flex_none()
-                    .h(px(46.))
-                    .gap(px(6.))
-                    .px(px(5.))
+                    .h(px(50.))
+                    .gap(px(8.))
+                    .px(px(8.))
                     .child(
                         div()
                             .flex_none()
                             .size(px(7.))
                             .rounded_full()
-                            .bg(rgb(if self.daemon.1 { t.green } else { t.muted })),
+                            .bg(rgb(if self.daemon.1 { t.ink } else { t.muted })),
                     )
                     .child(
                         text(
                             self.daemon.0.replace("后台运行中：空闲", "后台运行中"),
-                            11.,
-                            if self.daemon.1 { t.green } else { t.muted },
+                            11.5,
+                            if self.daemon.1 { t.ink } else { t.muted },
                         )
                         .min_w_0()
                         .flex_1()
@@ -413,23 +413,24 @@ impl Center {
     fn header(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
         row()
             .flex_none()
-            .h(px(82.))
+            .h(px(88.))
             .px(px(l.inset))
             .justify_between()
             .child(
                 col()
                     .flex_1()
-                    .child(strong(self.page.title(), 23., t.ink))
+                    .gap(px(2.))
+                    .child(strong(self.page.title(), 24., t.ink))
                     .child(text(
                         match self.page {
                             Page::Home => "新建截图，或继续标注已有图片",
                             Page::General => "选择工作台和截图工具栏的外观",
-                            Page::Capture => "调整选区显示、保存位置和贴图顺序",
+                            Page::Capture => "调整多屏联动、选区显示、保存位置与贴图行为",
                             Page::Keys => "点击按键即可更改快捷键",
                             Page::Brushes => "配置工具的默认值与可用范围",
                             Page::Ocr => "安装、切换和管理本地识别引擎",
                         },
-                        12.,
+                        12.5,
                         t.muted,
                     ))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
@@ -445,15 +446,12 @@ impl Center {
                         }
                     }),
                 )
-                .rounded(px(7.))
-                .size(px(30.)),
+                .size(px(34.)),
             )
     }
     fn home(&self, t: Theme, cx: &Context<Self>) -> Div {
         let action = |id: &'static str,
                       icon: Icon,
-                      bg: u32,
-                      fg: u32,
                       title: &'static str,
                       hint: &'static str,
                       f: fn(&mut Self, &mut Context<Self>)| {
@@ -461,25 +459,23 @@ impl Center {
                 .flex()
                 .flex_none()
                 .items_center()
-                .min_h(px(64.))
-                .gap(px(10.))
-                .px(px(12.))
+                .min_h(px(68.))
+                .gap(px(14.))
+                .px(px(20.))
                 .hover(move |s| s.bg(rgb(t.hover)))
-                .child(tile_tinted(icon, bg, fg))
+                .child(tile(icon, t))
                 .child(desc(title, hint, t))
-                .child(Icon::Chevron.draw(13., t.muted))
+                .child(Icon::Chevron.draw(14., t.muted))
                 .on_click(cx.listener(move |s, _, _, cx| f(s, cx)))
         };
         col()
-            .gap(px(14.))
+            .gap(px(20.))
             .child(section(
                 "新建截图",
                 group(t)
                     .child(action(
                         "region",
                         Icon::Capture,
-                        t.tint,
-                        t.on_tint,
                         "区域截图",
                         "吸附窗口或手动框选",
                         |s, cx| s.launch(vec!["--region".into()], cx),
@@ -488,8 +484,6 @@ impl Center {
                     .child(action(
                         "screen",
                         Icon::Display,
-                        t.green_tint,
-                        t.on_green_tint,
                         "全屏截图",
                         "截取当前显示器",
                         |s, cx| s.launch(vec!["--screen".into()], cx),
@@ -502,8 +496,6 @@ impl Center {
                     .child(action(
                         "edit",
                         Icon::Picture,
-                        t.pink_tint,
-                        t.on_pink_tint,
                         "打开图片…",
                         "从文件开始标注",
                         |s, cx| s.choose(false, cx),
@@ -512,8 +504,6 @@ impl Center {
                     .child(action(
                         "pin",
                         Icon::Paste,
-                        t.tint,
-                        t.on_tint,
                         "剪贴板贴图",
                         "将剪贴板内容贴在桌面",
                         |s, cx| s.launch(vec!["--pin-clipboard".into()], cx),
@@ -534,15 +524,15 @@ impl Center {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .h(px(28.))
-            .px(px(11.))
-            .rounded(px(8.))
-            .bg(rgb(t.surface))
+            .gap(px(8.))
+            .h(px(32.))
+            .px(px(14.))
+            .rounded_full()
+            .bg(rgb(t.control))
             .border_1()
             .border_color(rgb(if open { t.accent } else { t.line }))
             .hover(move |s| s.bg(rgb(t.hover)))
-            .child(text(current_label, 12., t.ink))
+            .child(medium(current_label, 12.5, t.ink))
             .child(Icon::Chevron.draw(12., t.muted))
             .on_click(cx.listener(|s, _, _, cx| {
                 s.font.close();
@@ -550,7 +540,7 @@ impl Center {
                 cx.notify();
             }));
         let header = list_row()
-            .child(tile_tinted(Icon::Settings, t.tint, t.on_tint))
+            .child(tile(Icon::Settings, t))
             .child(desc("界面主题", "切换截图工具栏与控制工作台外挂主题", t))
             .child(trigger);
         col().child(header).when(open, |d| {
@@ -663,6 +653,26 @@ impl Center {
             .child(
                 list_row()
                     .child(desc(
+                        "悬停切换焦点屏幕",
+                        "多屏截图时，鼠标移入其他显示器立即切换焦点；关闭后需点击切换",
+                        t,
+                    ))
+                    .child(toggle(
+                        "follow-pointer",
+                        p.draft.follow_pointer,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.follow_pointer = !p.draft.follow_pointer;
+                            }
+                            s.changed(cx);
+                        }),
+                    )),
+            )
+            .child(divider(t))
+            .child(
+                list_row()
+                    .child(desc(
                         "悬停时压暗选区外",
                         "关闭后仅在框选、微调和确认时压暗背景",
                         t,
@@ -751,6 +761,26 @@ impl Center {
                     .child(
                         list_row()
                             .child(desc(
+                                "浮动窗口贴图",
+                                "支持拖到其他显示器与 niri 窗口控制；关闭后改为单屏置顶悬浮层",
+                                t,
+                            ))
+                            .child(toggle(
+                                "pin-window-mode",
+                                p.draft.pin_window_mode,
+                                t,
+                                cx.listener(|s, _, _, cx| {
+                                    if let Ok(p) = &mut s.model {
+                                        p.draft.pin_window_mode = !p.draft.pin_window_mode;
+                                    }
+                                    s.changed(cx);
+                                }),
+                            )),
+                    )
+                    .child(divider(t))
+                    .child(
+                        list_row()
+                            .child(desc(
                                 "依次贴出历史图片",
                                 "先贴当前剪贴板内容，再贴历史图片和截图",
                                 t,
@@ -832,7 +862,7 @@ impl Center {
     }
     fn ocr_rows(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let ocr = list_row()
-            .child(tile_tinted(Icon::Ocr, t.pink_tint, t.on_pink_tint))
+            .child(tile(Icon::Ocr, t))
             .child(desc(
                 "工具栏显示 OCR 按钮",
                 p.draft
@@ -991,11 +1021,11 @@ impl Center {
             .child(part(1, Icon::Plus))
     }
     fn picker(&self, t: Theme, cx: &Context<Self>) -> Div {
-        let sections: [(&str, u32, &[usize]); 4] = [
-            ("笔迹", t.accent, &[0, 1, 12]),
-            ("形状", t.accent, &[2, 3, 4, 5, 6]),
-            ("标注", t.pink, &[7, 8]),
-            ("隐私", t.green, &[9, 10, 11]),
+        let sections: [(&str, &[usize]); 4] = [
+            ("笔迹", &[0, 1, 12]),
+            ("形状", &[2, 3, 4, 5, 6]),
+            ("标注", &[7, 8]),
+            ("隐私", &[9, 10, 11]),
         ];
         let icons = [
             Icon::Pencil,
@@ -1013,29 +1043,29 @@ impl Center {
             Icon::Eraser,
         ];
         col()
-            .gap(px(5.))
-            .children(sections.into_iter().map(|(name, chip_accent, items)| {
+            .gap(px(8.))
+            .children(sections.into_iter().map(|(name, items)| {
                 row()
-                    .px(px(12.))
-                    .gap(px(6.))
-                    .child(text(name.to_owned(), 11.5, t.muted).w(px(29.)))
+                    .px(px(20.))
+                    .gap(px(10.))
+                    .child(medium(name.to_owned(), 11.5, t.muted).w(px(32.)))
                     .child(
                         row()
                             .flex_1()
                             .flex_wrap()
-                            .gap(px(4.))
+                            .gap(px(6.))
                             .children(items.iter().map(|&i| {
                                 let (key, name) = NAMES[i];
                                 hot(key, t)
                                     .flex()
-                                    .h(px(24.))
-                                    .gap(px(4.))
+                                    .h(px(28.))
+                                    .gap(px(5.))
                                     .items_center()
                                     .flex_none()
-                                    .px(px(8.))
+                                    .px(px(11.))
                                     .rounded_full()
                                     .bg(rgb(if i == self.tool {
-                                        chip_accent
+                                        t.accent
                                     } else {
                                         t.control
                                     }))
@@ -1045,7 +1075,7 @@ impl Center {
                                         if i == self.tool { t.on_accent } else { t.ink },
                                     ))
                                     .child(
-                                        text(
+                                        medium(
                                             name,
                                             12.,
                                             if i == self.tool { t.on_accent } else { t.ink },
@@ -1079,13 +1109,14 @@ impl Center {
             )))
             .child(
                 col()
-                    .px(px(11.))
-                    .gap(px(3.))
+                    .px(px(20.))
+                    .pb(px(8.))
+                    .gap(px(8.))
                     .child(self.slider(r, t, cx))
                     .child(artwork::tool_sample(key, r.default, t)),
             );
         col()
-            .gap(px(9.))
+            .gap(px(16.))
             .child(card("选择工具", self.picker(t, cx), t))
             .child(card("默认参数与实时预览", params, t))
             .child(card(
@@ -1120,7 +1151,7 @@ impl Center {
                 if self.error {
                     t.warn
                 } else if self.status == "已保存" {
-                    t.green
+                    t.ink
                 } else {
                     t.muted
                 },
@@ -1128,19 +1159,20 @@ impl Center {
         } else if self.model.is_err() {
             ("配置未载入", t.warn)
         } else if dirty {
-            ("尚未保存", t.pink)
+            ("有未保存的更改", t.pink)
         } else {
             ("", t.muted)
         };
         row()
-            .min_h(px(56.))
+            .min_h(px(64.))
             .flex_none()
             .px(px(l.inset))
-            .py(px(4.))
-            .gap(px(6.))
+            .py(px(8.))
+            .gap(px(10.))
             .border_t_1()
             .border_color(rgb(t.line))
-            .child(text(msg.to_owned(), 11.5, c).min_w_0().flex_1())
+            .bg(rgb(t.paper))
+            .child(text(msg.to_owned(), 12., c).min_w_0().flex_1())
             .child(button(
                 "revert",
                 if dirty {
@@ -1188,11 +1220,11 @@ impl Center {
                     r.child(
                         row()
                             .flex_none()
-                            .h(px(32.))
-                            .px(px(13.))
-                            .rounded(px(7.))
+                            .h(px(34.))
+                            .px(px(16.))
+                            .rounded_full()
                             .bg(rgb(t.control))
-                            .child(text("保存更改", 12., t.muted)),
+                            .child(medium("保存更改", 12.5, t.muted)),
                     )
                 }
             })

@@ -627,8 +627,8 @@ impl Scene {
     }
 
     /// 界面控件对齐的逻辑网格步长。
-    /// 销毁全部子表面，主表面之后改由调用方直接显示（长截图切换到整帧合成）。
-    pub fn destroy(self) -> (CompositorState, WpViewporter) {
+    /// 销毁全部子表面，主表面之后改由调用方直接显示（长截图或跨屏切换焦点时复用 Wayland 工厂）。
+    pub fn destroy(self) -> (CompositorState, SubcompositorState, WpViewporter) {
         let planes = self
             .masks
             .into_iter()
@@ -652,7 +652,7 @@ impl Scene {
         for plane in planes {
             plane.destroy();
         }
-        (self.compositor, self.viewporter)
+        (self.compositor, self.subcompositor, self.viewporter)
     }
 
     pub fn grid(&self) -> f32 {

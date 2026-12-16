@@ -19,14 +19,21 @@ use smithay_client_toolkit::reexports::client::{
         wl_subsurface::WlSubsurface, wl_surface,
     },
 };
-use smithay_client_toolkit::reexports::protocols::wp::{
-    cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
-    viewporter::client::{wp_viewport, wp_viewporter},
+use smithay_client_toolkit::reexports::protocols::{
+    wp::{
+        cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+        viewporter::client::{wp_viewport, wp_viewporter},
+    },
+    xdg::shell::client::{
+        xdg_positioner::{Anchor as PosAnchor, ConstraintAdjustment, Gravity},
+        xdg_toplevel::ResizeEdge,
+    },
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor,
+    delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor, delegate_xdg_popup,
+    delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -42,6 +49,11 @@ use smithay_client_toolkit::{
         wlr_layer::{
             Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
             LayerSurfaceConfigure,
+        },
+        xdg::{
+            XdgPositioner, XdgShell, XdgSurface,
+            popup::{Popup, PopupConfigure, PopupHandler},
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
     shm::{
@@ -63,8 +75,54 @@ pub const MENU_ITEMS: [&str; 4] = ["复制图片", "另存为…", "编辑", "�
 const BORDER_PIXEL: [u8; 4] = [131, 121, 115, 245];
 const DOUBLE_CLICK_MS: u64 = 350;
 
+const PIN_APP_ID: &str = "babry-pin";
+
+enum PinSurface {
+    Layer {
+        layer: LayerSurface,
+        output: compositor::BoundOutput,
+    },
+    Window {
+        window: Window,
+        niri_window_id: Option<u64>,
+        niri_setup_done: bool,
+        initial_offset: i32,
+        requested_output: Option<String>,
+    },
+}
+
+impl PinSurface {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Self::Layer { layer, .. } => layer.wl_surface(),
+            Self::Window { window, .. } => window.wl_surface(),
+        }
+    }
+
+    fn commit(&self) {
+        match self {
+            Self::Layer { layer, .. } => layer.commit(),
+            Self::Window { window, .. } => window.commit(),
+        }
+    }
+}
+
+enum MenuShell {
+    Layer(LayerSurface),
+    Popup(Popup),
+}
+
+impl MenuShell {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Self::Layer(layer) => layer.wl_surface(),
+            Self::Popup(popup) => popup.wl_surface(),
+        }
+    }
+}
+
 struct ContextMenu {
-    layer: LayerSurface,
+    shell: MenuShell,
     viewport: wp_viewport::WpViewport,
     pool: SlotPool,
     buffer: Option<Buffer>,
@@ -157,6 +215,7 @@ struct Drag {
     /// (左, 上, 右, 下) 是否随指针移动；全部为 false 表示移动贴图。
     edges: (bool, bool, bool, bool),
     moved: bool,
+    serial: u32,
 }
 
 pub fn run_surface(path: &Path, output: Option<String>) -> Result<(), String> {
@@ -180,13 +239,16 @@ pub fn run_prepared(
     image: ShmImage,
     control: Option<crate::pins::Control>,
 ) -> Result<(), String> {
+    let requested_output = output.clone();
     let outputs = compositor::outputs()?;
     let selected = compositor::select_output(&outputs, output.as_deref())?;
-    let coordinates = if Backend::detect().ok() == Some(Backend::Niri) {
+    let backend = Backend::detect().ok();
+    let coordinates = if backend == Some(Backend::Niri) {
         PointerCoordinates::Grab
     } else {
         PointerCoordinates::Surface
     };
+    let prefer_window = config::resolve_pin_window_mode().unwrap_or(true);
     let connection = Connection::connect_to_env().map_err(|e| format!("无法连接 Wayland: {e}"))?;
     let (globals, mut queue) = registry_queue_init::<Pin>(&connection)
         .map_err(|e| format!("读取 Wayland 全局对象失败: {e}"))?;
@@ -194,7 +256,8 @@ pub fn run_prepared(
     let compositor = CompositorState::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let subcompositor = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
         .map_err(|e| e.to_string())?;
-    let shell = LayerShell::bind(&globals, &qh).map_err(|e| e.to_string())?;
+    let layer_shell = LayerShell::bind(&globals, &qh).ok();
+    let xdg_shell = XdgShell::bind(&globals, &qh).ok();
     let shm = Shm::bind(&globals, &qh).map_err(|e| e.to_string())?;
     let viewporter: wp_viewporter::WpViewporter = globals
         .bind(&qh, 1..=1, ())
@@ -234,19 +297,70 @@ pub fn run_prepared(
     // 1×1 像素只有 4 字节，其余是 SlotPool 给槽加的对齐填充。
     border_bytes[..BORDER_PIXEL.len()].copy_from_slice(&BORDER_PIXEL);
 
-    let bound_output = compositor::bind_output(&connection, &selected.name)?;
-    let layer = shell.create_layer_surface(
-        &qh,
-        surface,
-        Layer::Top,
-        Some("babry-pin"),
-        Some(&bound_output.output),
-    );
-    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-    layer.set_size(width, height);
-    layer.set_margin(y, 0, 0, x);
-    layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    layer.commit();
+    let pin_surface = if prefer_window {
+        if let Some(xdg) = &xdg_shell {
+            let window = xdg.create_window(surface, WindowDecorations::None, &qh);
+            window.set_app_id(PIN_APP_ID);
+            window.set_title("Babry 贴图");
+            // 首次提交固定 min==max，让 niri/Hyprland/Sway 直接以浮动窗口打开，避免先平铺再浮动的闪烁。
+            window.set_min_size(Some((width, height)));
+            window.set_max_size(Some((width, height)));
+            window
+                .xdg_surface()
+                .set_window_geometry(0, 0, width as i32, height as i32);
+            window.commit();
+            PinSurface::Window {
+                window,
+                niri_window_id: None,
+                niri_setup_done: backend != Some(Backend::Niri),
+                initial_offset: offset,
+                requested_output,
+            }
+        } else {
+            let shell = layer_shell
+                .as_ref()
+                .ok_or("合成器同时缺少 xdg-shell 与 wlr-layer-shell")?;
+            let bound_output = compositor::bind_output(&connection, &selected.name)?;
+            let layer = shell.create_layer_surface(
+                &qh,
+                surface,
+                Layer::Top,
+                Some(PIN_APP_ID),
+                Some(&bound_output.output),
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_size(width, height);
+            layer.set_margin(y, 0, 0, x);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+            layer.commit();
+            PinSurface::Layer {
+                layer,
+                output: bound_output,
+            }
+        }
+    } else {
+        let shell = layer_shell
+            .as_ref()
+            .ok_or("wlr-layer-shell 不可用，请在设置中启用浮动窗口贴图模式")?;
+        let bound_output = compositor::bind_output(&connection, &selected.name)?;
+        let layer = shell.create_layer_surface(
+            &qh,
+            surface,
+            Layer::Top,
+            Some(PIN_APP_ID),
+            Some(&bound_output.output),
+        );
+        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+        layer.set_size(width, height);
+        layer.set_margin(y, 0, 0, x);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+        layer.commit();
+        PinSurface::Layer {
+            layer,
+            output: bound_output,
+        }
+    };
+
     let pool = shm
         .wl_shm()
         .create_pool(image.fd(), image.len() as i32, &qh, ());
@@ -273,14 +387,13 @@ pub fn run_prepared(
         output_state: OutputState::new(&globals, &qh),
         shm,
         qh: qh.clone(),
-        layer,
+        surface: pin_surface,
         viewport,
         _viewporter: viewporter,
         pool,
         buffer,
         image,
         output_name: selected.name,
-        _output: bound_output,
         x,
         y,
         width,
@@ -289,6 +402,7 @@ pub fn run_prepared(
         screen: (selected.width, selected.height),
         coordinates,
         drag: None,
+        seat: None,
         pointer: None,
         keyboard: None,
         cursor_manager,
@@ -303,7 +417,8 @@ pub fn run_prepared(
         exit: false,
         compositor,
         _subcompositor: subcompositor,
-        shell,
+        layer_shell,
+        xdg_shell,
         scale: selected.scale.max(1.0),
         path: path.clone(),
         cleanup_path: cleanup_on_exit.then_some(path),
@@ -332,14 +447,13 @@ struct Pin {
     output_state: OutputState,
     shm: Shm,
     qh: QueueHandle<Self>,
-    layer: LayerSurface,
+    surface: PinSurface,
     viewport: wp_viewport::WpViewport,
     _viewporter: wp_viewporter::WpViewporter,
     pool: wl_shm_pool::WlShmPool,
     buffer: WlBuffer,
     image: ShmImage,
     output_name: String,
-    _output: compositor::BoundOutput,
     x: i32,
     y: i32,
     width: u32,
@@ -348,6 +462,7 @@ struct Pin {
     screen: (u32, u32),
     coordinates: PointerCoordinates,
     drag: Option<Drag>,
+    seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_manager: Option<CursorShapeManager>,
@@ -362,7 +477,8 @@ struct Pin {
     exit: bool,
     compositor: CompositorState,
     _subcompositor: SubcompositorState,
-    shell: LayerShell,
+    layer_shell: Option<LayerShell>,
+    xdg_shell: Option<XdgShell>,
     scale: f32,
     path: PathBuf,
     cleanup_path: Option<PathBuf>,
@@ -509,38 +625,132 @@ fn cursor_for(edges: (bool, bool, bool, bool)) -> Shape {
     }
 }
 
+fn resize_edge_for(edges: (bool, bool, bool, bool)) -> ResizeEdge {
+    match edges {
+        (true, true, _, _) => ResizeEdge::TopLeft,
+        (_, true, true, _) => ResizeEdge::TopRight,
+        (_, _, true, true) => ResizeEdge::BottomRight,
+        (true, _, _, true) => ResizeEdge::BottomLeft,
+        (true, _, _, _) => ResizeEdge::Left,
+        (_, true, _, _) => ResizeEdge::Top,
+        (_, _, true, _) => ResizeEdge::Right,
+        (_, _, _, true) => ResizeEdge::Bottom,
+        _ => ResizeEdge::None,
+    }
+}
+
 impl Pin {
+    /// 浮动窗口首次呈现后：解除初始固定尺寸锁以便自由缩放，并同步 niri 浮动状态与位置。
+    fn on_first_frame(&mut self) {
+        let PinSurface::Window {
+            window,
+            niri_window_id,
+            niri_setup_done,
+            initial_offset,
+            requested_output,
+        } = &mut self.surface
+        else {
+            return;
+        };
+        window.set_min_size(Some((MIN_PIN_SIZE as u32, MIN_PIN_SIZE as u32)));
+        window.set_max_size(None);
+        window.commit();
+        if *niri_setup_done {
+            return;
+        }
+        let Some((id, is_floating)) =
+            compositor::niri_window_for_pid(std::process::id(), PIN_APP_ID)
+        else {
+            return;
+        };
+        *niri_window_id = Some(id);
+        *niri_setup_done = true;
+        if !is_floating {
+            let _ = compositor::niri_float_window(id);
+        }
+        if let Some(target_output) = requested_output.as_deref()
+            && compositor::focused_name().as_deref() != Some(target_output)
+        {
+            let _ = compositor::niri_move_window_to_monitor(id, target_output);
+        }
+        if *initial_offset != 0 {
+            let delta = f64::from(*initial_offset);
+            let _ = compositor::niri_move_floating_window_by(id, delta, delta);
+        }
+    }
+
     /// 在贴图坐标 `at` 处打开右键菜单，超出屏幕时向内收。
-    fn open_menu(&mut self, at: (f64, f64), qh: &QueueHandle<Self>) {
+    fn open_menu(&mut self, at: (f64, f64), serial: u32, qh: &QueueHandle<Self>) {
         self.menu = None;
         let margin = self.hud.shadow_margin();
         let (w, h) = self.hud.context_menu_size(MENU_ITEMS.len());
         let size = ((w + margin * 2.0) as u32, (h + margin * 2.0) as u32);
-        let x = (f64::from(self.x) + at.0 - f64::from(margin)).round() as i32;
-        let y = (f64::from(self.y) + at.1 - f64::from(margin)).round() as i32;
-        let x = x.clamp(0, self.screen.0.saturating_sub(size.0) as i32);
-        let y = y.clamp(0, self.screen.1.saturating_sub(size.1) as i32);
         let surface = self.compositor.create_surface(qh);
         let viewport = self._viewporter.get_viewport(&surface, qh, ());
         viewport.set_destination(size.0 as i32, size.1 as i32);
-        let layer = self.shell.create_layer_surface(
-            qh,
-            surface,
-            Layer::Overlay,
-            Some("babry-pin-menu"),
-            Some(&self._output.output),
-        );
-        // 与贴图相同的排他区设置，边距才在同一坐标系中（避开顶栏等面板）。
-        layer.set_anchor(Anchor::TOP | Anchor::LEFT);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.set_size(size.0, size.1);
-        layer.set_margin(y, 0, 0, x);
-        layer.commit();
+        let shell = match &self.surface {
+            PinSurface::Layer { output, .. } => {
+                let Some(layer_shell) = &self.layer_shell else {
+                    return;
+                };
+                let x = (f64::from(self.x) + at.0 - f64::from(margin)).round() as i32;
+                let y = (f64::from(self.y) + at.1 - f64::from(margin)).round() as i32;
+                let x = x.clamp(0, self.screen.0.saturating_sub(size.0) as i32);
+                let y = y.clamp(0, self.screen.1.saturating_sub(size.1) as i32);
+                let layer = layer_shell.create_layer_surface(
+                    qh,
+                    surface,
+                    Layer::Overlay,
+                    Some("babry-pin-menu"),
+                    Some(&output.output),
+                );
+                // 与贴图相同的排他区设置，边距才在同一坐标系中（避开顶栏等面板）。
+                layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                layer.set_size(size.0, size.1);
+                layer.set_margin(y, 0, 0, x);
+                layer.commit();
+                MenuShell::Layer(layer)
+            }
+            PinSurface::Window { window, .. } => {
+                let Some(xdg_shell) = &self.xdg_shell else {
+                    return;
+                };
+                let Ok(positioner) = XdgPositioner::new(xdg_shell) else {
+                    return;
+                };
+                positioner.set_size(size.0 as i32, size.1 as i32);
+                positioner.set_anchor_rect(
+                    (at.0 - f64::from(margin)).round() as i32,
+                    (at.1 - f64::from(margin)).round() as i32,
+                    1,
+                    1,
+                );
+                positioner.set_anchor(PosAnchor::BottomRight);
+                positioner.set_gravity(Gravity::BottomRight);
+                positioner.set_constraint_adjustment(
+                    ConstraintAdjustment::FlipX
+                        | ConstraintAdjustment::FlipY
+                        | ConstraintAdjustment::SlideX
+                        | ConstraintAdjustment::SlideY,
+                );
+                let Ok(popup) =
+                    Popup::from_surface(Some(window.xdg_surface()), &positioner, qh, surface, xdg_shell)
+                else {
+                    return;
+                };
+                if let Some(seat) = &self.seat {
+                    popup.xdg_popup().grab(seat, serial);
+                }
+                popup.wl_surface().commit();
+                MenuShell::Popup(popup)
+            }
+        };
         let Ok(pool) = SlotPool::new(64 * 1024, &self.shm) else {
             return;
         };
         self.menu = Some(ContextMenu {
-            layer,
+            shell,
             viewport,
             pool,
             buffer: None,
@@ -592,7 +802,7 @@ impl Pin {
         for pixel in canvas.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        let surface = menu.layer.wl_surface();
+        let surface = menu.shell.wl_surface();
         if buffer.attach_to(surface).is_err() {
             return;
         }
@@ -723,6 +933,33 @@ impl Pin {
     fn apply_geometry(&mut self, x: i32, y: i32, width: u32, height: u32) {
         let width = width.clamp(1, self.screen.0.max(1));
         let height = height.clamp(1, self.screen.1.max(1));
+        let is_window = matches!(self.surface, PinSurface::Window { .. });
+        if is_window {
+            if (width, height) == (self.width, self.height) {
+                return;
+            }
+            self.width = width;
+            self.height = height;
+            self.viewport.set_destination(width as i32, height as i32);
+            self.sync_border();
+            let mut niri_id = None;
+            if let PinSurface::Window {
+                window,
+                niri_window_id,
+                ..
+            } = &self.surface
+            {
+                window
+                    .xdg_surface()
+                    .set_window_geometry(0, 0, width as i32, height as i32);
+                window.commit();
+                niri_id = *niri_window_id;
+            }
+            if let Some(id) = niri_id {
+                let _ = compositor::niri_set_window_size(id, width as i32, height as i32);
+            }
+            return;
+        }
         let x = x.clamp(0, self.screen.0.saturating_sub(width) as i32);
         let y = y.clamp(0, self.screen.1.saturating_sub(height) as i32);
         if (x, y, width, height) == (self.x, self.y, self.width, self.height) {
@@ -731,7 +968,9 @@ impl Pin {
         let resized = (width, height) != (self.width, self.height);
         if resized {
             self.viewport.set_destination(width as i32, height as i32);
-            self.layer.set_size(width, height);
+            if let PinSurface::Layer { layer, .. } = &self.surface {
+                layer.set_size(width, height);
+            }
         }
         self.x = x;
         self.y = y;
@@ -740,8 +979,10 @@ impl Pin {
         if resized {
             self.sync_border();
         }
-        self.layer.set_margin(y, 0, 0, x);
-        self.layer.commit();
+        if let PinSurface::Layer { layer, .. } = &self.surface {
+            layer.set_margin(y, 0, 0, x);
+            layer.commit();
+        }
     }
 
     fn rotate(&mut self, delta: u8) {
@@ -771,7 +1012,7 @@ impl Pin {
             (),
         );
         self.buffer = next_buffer;
-        let surface = self.layer.wl_surface();
+        let surface = self.surface.wl_surface();
         surface.attach(Some(&self.buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         let (target_w, target_h) = if delta % 2 == 1 {
@@ -793,10 +1034,29 @@ impl Pin {
         self.width = next_w;
         self.height = next_h;
         self.viewport.set_destination(next_w as i32, next_h as i32);
-        self.layer.set_size(next_w, next_h);
-        self.layer.set_margin(next_y, 0, 0, next_x);
         self.sync_border();
-        self.layer.commit();
+        let mut niri_id = None;
+        match &self.surface {
+            PinSurface::Layer { layer, .. } => {
+                layer.set_size(next_w, next_h);
+                layer.set_margin(next_y, 0, 0, next_x);
+                layer.commit();
+            }
+            PinSurface::Window {
+                window,
+                niri_window_id,
+                ..
+            } => {
+                window
+                    .xdg_surface()
+                    .set_window_geometry(0, 0, next_w as i32, next_h as i32);
+                window.commit();
+                niri_id = *niri_window_id;
+            }
+        }
+        if let Some(id) = niri_id {
+            let _ = compositor::niri_set_window_size(id, next_w as i32, next_h as i32);
+        }
     }
 
     fn reset_zoom(&mut self) {
@@ -823,6 +1083,19 @@ impl Pin {
             drag.moved = true;
         }
         let drag = *drag;
+        if let PinSurface::Window { window, .. } = &self.surface {
+            if drag.moved
+                && let Some(seat) = self.seat.clone()
+            {
+                if drag.edges == (false, false, false, false) {
+                    window.move_(&seat, drag.serial);
+                } else {
+                    window.resize(&seat, drag.serial, resize_edge_for(drag.edges));
+                }
+                self.drag = None;
+            }
+            return;
+        }
         let (px, py, pw, ph) = drag.geometry;
         let origin = match self.coordinates {
             PointerCoordinates::Grab => (px, py),
@@ -909,14 +1182,52 @@ impl CompositorHandler for Pin {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+        self.on_first_frame();
+    }
     fn surface_enter(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
+        surface: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
     ) {
+        if surface != self.surface.wl_surface() {
+            return;
+        }
+        let Some(info) = self.output_state.info(output) else {
+            return;
+        };
+        if let Some(name) = info.name {
+            self.output_name = name;
+        }
+        if let Some((w, h)) = info.logical_size
+            && w > 0
+            && h > 0
+        {
+            self.screen = (w as u32, h as u32);
+            let scale = info
+                .modes
+                .iter()
+                .find(|m| m.current)
+                .map(|m| {
+                    let rotated = matches!(
+                        info.transform,
+                        wl_output::Transform::_90
+                            | wl_output::Transform::_270
+                            | wl_output::Transform::Flipped90
+                            | wl_output::Transform::Flipped270
+                    );
+                    let (pw, ph) = if rotated {
+                        (m.dimensions.1, m.dimensions.0)
+                    } else {
+                        m.dimensions
+                    };
+                    (pw as f32 / w as f32 + ph as f32 / h as f32) * 0.5
+                })
+                .unwrap_or(info.scale_factor as f32);
+            self.scale = scale.max(1.0);
+        }
     }
     fn surface_leave(
         &mut self,
@@ -941,7 +1252,11 @@ impl SeatHandler for Pin {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.seat.is_none() {
+            self.seat = Some(seat);
+        }
+    }
     fn new_capability(
         &mut self,
         _: &Connection,
@@ -949,6 +1264,9 @@ impl SeatHandler for Pin {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if self.seat.is_none() {
+            self.seat = Some(seat.clone());
+        }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
             if let (Some(manager), Some(pointer)) = (&self.cursor_manager, &self.pointer) {
@@ -1107,7 +1425,7 @@ impl PointerHandler for Pin {
         let mut last_motion = None;
         for event in events {
             if let Some(menu) = self.menu.as_mut()
-                && event.surface == *menu.layer.wl_surface()
+                && event.surface == *menu.shell.wl_surface()
             {
                 let margin = self.hud.shadow_margin();
                 let hit = self.hud.context_hit(
@@ -1130,9 +1448,16 @@ impl PointerHandler for Pin {
                         }
                         self.cursor_shape = None;
                     }
-                    // 指针移出菜单即关闭，避免悬浮菜单无法收起。
+                    // 悬浮层菜单没有 grab，移出即关闭；xdg_popup 依赖合成器 grab/done 收起。
                     PointerEventKind::Leave { .. } => {
-                        self.menu = None;
+                        if matches!(menu.shell, MenuShell::Layer(_)) {
+                            self.menu = None;
+                            continue;
+                        }
+                        if menu.hover.is_some() {
+                            menu.hover = None;
+                            self.draw_menu();
+                        }
                         continue;
                     }
                     PointerEventKind::Press { button: LEFT, .. } => {
@@ -1155,7 +1480,7 @@ impl PointerHandler for Pin {
                 }
                 continue;
             }
-            if event.surface != *self.layer.wl_surface() {
+            if event.surface != *self.surface.wl_surface() {
                 continue;
             }
             match event.kind {
@@ -1163,13 +1488,18 @@ impl PointerHandler for Pin {
                     self.cursor_serial = serial;
                     self.cursor_shape = None;
                 }
-                PointerEventKind::Press { button: LEFT, .. } => {
+                PointerEventKind::Press {
+                    button: LEFT,
+                    serial,
+                    ..
+                } => {
                     self.menu = None;
                     self.drag = Some(Drag {
                         grab: event.position,
                         geometry: (self.x, self.y, self.width, self.height),
                         edges: edges_at(event.position, self.width, self.height),
                         moved: false,
+                        serial,
                     });
                 }
                 PointerEventKind::Release { button: LEFT, .. } => {
@@ -1197,10 +1527,14 @@ impl PointerHandler for Pin {
                     }
                 }
                 // 右键打开菜单；关闭贴图改为菜单项或双击/Esc，避免误触。
-                PointerEventKind::Press { button: RIGHT, .. } => {
+                PointerEventKind::Press {
+                    button: RIGHT,
+                    serial,
+                    ..
+                } => {
                     self.drag = None;
                     self.last_click = None;
-                    self.open_menu(event.position, qh);
+                    self.open_menu(event.position, serial, qh);
                 }
                 PointerEventKind::Motion { .. } => last_motion = Some(event.position),
                 PointerEventKind::Axis { vertical, .. } => {
@@ -1227,7 +1561,11 @@ impl PointerHandler for Pin {
 
 impl LayerShellHandler for Pin {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        if self.menu.as_ref().is_some_and(|menu| menu.layer == *layer) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| matches!(&menu.shell, MenuShell::Layer(l) if l == layer))
+        {
             self.menu = None;
         } else {
             self.exit = true;
@@ -1242,7 +1580,7 @@ impl LayerShellHandler for Pin {
         _: u32,
     ) {
         if let Some(menu) = self.menu.as_mut()
-            && menu.layer == *layer
+            && matches!(&menu.shell, MenuShell::Layer(l) if l == layer)
         {
             menu.configured = true;
             self.draw_menu();
@@ -1250,12 +1588,84 @@ impl LayerShellHandler for Pin {
         }
         if !self.configured {
             // 贴图内容只提交一次（旋转时替换缓冲）；后续拉伸由视口完成。
-            let surface = self.layer.wl_surface();
+            let surface = self.surface.wl_surface();
             surface.attach(Some(&self.buffer), 0, 0);
             surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             self.sync_border();
-            self.layer.commit();
+            self.surface.commit();
             self.configured = true;
+        }
+    }
+}
+
+impl WindowHandler for Pin {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        if !self.configured {
+            let surface = window.wl_surface();
+            surface.attach(Some(&self.buffer), 0, 0);
+            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            self.viewport
+                .set_destination(self.width as i32, self.height as i32);
+            window
+                .xdg_surface()
+                .set_window_geometry(0, 0, self.width as i32, self.height as i32);
+            self.sync_border();
+            surface.frame(qh, surface.clone());
+            window.commit();
+            self.configured = true;
+            return;
+        }
+        if let (Some(w), Some(h)) = configure.new_size {
+            let w = w.get().max(1);
+            let h = h.get().max(1);
+            if (w, h) != (self.width, self.height) {
+                self.width = w;
+                self.height = h;
+                self.viewport.set_destination(w as i32, h as i32);
+                window
+                    .xdg_surface()
+                    .set_window_geometry(0, 0, w as i32, h as i32);
+                self.sync_border();
+                window.commit();
+            }
+        }
+    }
+}
+
+impl PopupHandler for Pin {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        _: PopupConfigure,
+    ) {
+        if let Some(menu) = self.menu.as_mut()
+            && matches!(&menu.shell, MenuShell::Popup(p) if p.wl_surface() == popup.wl_surface())
+        {
+            menu.configured = true;
+            self.draw_menu();
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| matches!(&menu.shell, MenuShell::Popup(p) if p.wl_surface() == popup.wl_surface()))
+        {
+            self.menu = None;
         }
     }
 }
@@ -1278,6 +1688,9 @@ delegate_seat!(Pin);
 delegate_keyboard!(Pin);
 delegate_pointer!(Pin);
 delegate_layer!(Pin);
+delegate_xdg_shell!(Pin);
+delegate_xdg_window!(Pin);
+delegate_xdg_popup!(Pin);
 delegate_registry!(Pin);
 impl ProvidesRegistryState for Pin {
     fn registry(&mut self) -> &mut RegistryState {
@@ -1343,5 +1756,18 @@ mod tests {
             shortcut_for(Keysym::_0, false, false),
             Some(PinShortcut::ResetZoom)
         );
+    }
+
+    #[test]
+    fn resize_edges_map_all_directions_and_center() {
+        assert_eq!(resize_edge_for((true, true, false, false)), ResizeEdge::TopLeft);
+        assert_eq!(resize_edge_for((false, true, true, false)), ResizeEdge::TopRight);
+        assert_eq!(resize_edge_for((false, false, true, true)), ResizeEdge::BottomRight);
+        assert_eq!(resize_edge_for((true, false, false, true)), ResizeEdge::BottomLeft);
+        assert_eq!(resize_edge_for((true, false, false, false)), ResizeEdge::Left);
+        assert_eq!(resize_edge_for((false, true, false, false)), ResizeEdge::Top);
+        assert_eq!(resize_edge_for((false, false, true, false)), ResizeEdge::Right);
+        assert_eq!(resize_edge_for((false, false, false, true)), ResizeEdge::Bottom);
+        assert_eq!(resize_edge_for((false, false, false, false)), ResizeEdge::None);
     }
 }

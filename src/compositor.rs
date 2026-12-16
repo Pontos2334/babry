@@ -82,12 +82,17 @@ pub fn select_output(outputs: &[OutputInfo], name: Option<&str>) -> Result<Outpu
     }
 }
 fn niri_query(request: &str) -> Result<Value, String> {
+    niri_request(&Value::String(request.to_owned()))
+}
+
+fn niri_request(payload: &Value) -> Result<Value, String> {
     let path = std::env::var_os("NIRI_SOCKET").ok_or("NIRI_SOCKET 未设置")?;
     let mut socket = UnixStream::connect(path).map_err(|e| format!("连接 niri IPC 失败: {e}"))?;
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
-    writeln!(socket, "\"{request}\"").map_err(|e| e.to_string())?;
+    let serialized = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+    writeln!(socket, "{serialized}").map_err(|e| e.to_string())?;
     let mut data = String::new();
     BufReader::new(socket)
         .take(4 * 1024 * 1024)
@@ -98,6 +103,59 @@ fn niri_query(request: &str) -> Result<Value, String> {
         Some(payload) => Ok(payload.take()),
         None => Err(format!("niri IPC 返回错误: {value}")),
     }
+}
+
+/// 按进程 PID 和 app_id 在 niri 中查找已映射的窗口，返回 `(window_id, is_floating)`。
+pub fn niri_window_for_pid(pid: u32, app_id: &str) -> Option<(u64, bool)> {
+    let v = niri_query("Windows").ok()?;
+    let list = v.get("Windows")?.as_array()?;
+    let win = list.iter().find(|w| {
+        w.get("pid").and_then(Value::as_u64) == Some(u64::from(pid))
+            && w.get("app_id").and_then(Value::as_str) == Some(app_id)
+    })?;
+    let id = win.get("id")?.as_u64()?;
+    let floating = win
+        .get("is_floating")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some((id, floating))
+}
+
+pub fn niri_float_window(id: u64) -> Result<(), String> {
+    niri_request(&serde_json::json!({
+        "Action": { "MoveWindowToFloating": { "id": id } }
+    }))?;
+    Ok(())
+}
+
+pub fn niri_move_floating_window_by(id: u64, dx: f64, dy: f64) -> Result<(), String> {
+    niri_request(&serde_json::json!({
+        "Action": {
+            "MoveFloatingWindow": {
+                "id": id,
+                "x": { "AdjustFixed": dx },
+                "y": { "AdjustFixed": dy }
+            }
+        }
+    }))?;
+    Ok(())
+}
+
+pub fn niri_move_window_to_monitor(id: u64, output: &str) -> Result<(), String> {
+    niri_request(&serde_json::json!({
+        "Action": { "MoveWindowToMonitor": { "id": id, "output": output } }
+    }))?;
+    Ok(())
+}
+
+pub fn niri_set_window_size(id: u64, width: i32, height: i32) -> Result<(), String> {
+    niri_request(&serde_json::json!({
+        "Action": { "SetWindowWidth": { "id": id, "change": { "SetFixed": width } } }
+    }))?;
+    niri_request(&serde_json::json!({
+        "Action": { "SetWindowHeight": { "id": id, "change": { "SetFixed": height } } }
+    }))?;
+    Ok(())
 }
 fn hypr_query(request: &str) -> Result<Value, String> {
     use std::io::Read;

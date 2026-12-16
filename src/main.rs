@@ -155,9 +155,11 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         cli::Command::Edit(path) => edit_image_session(&path, None, None, false),
         cli::Command::EditTemp(path) => edit_image_session(&path, None, None, true),
         cli::Command::Region => capture_or_forward(false, None, None),
+        cli::Command::CaptureTo(path) => capture_to_session(&path, None),
         cli::Command::Screen => capture_or_forward(true, None, None),
         cli::Command::OnOutput { command, name } => match *command {
             cli::Command::Region => capture_or_forward(false, Some(name), None),
+            cli::Command::CaptureTo(path) => capture_to_session(&path, Some(name)),
             cli::Command::Screen => capture_or_forward(true, Some(name), None),
             cli::Command::Pin(path) => native_pin(&path, Some(name)),
             cli::Command::PinSurface(path) => native_pin(&path, Some(name)),
@@ -198,15 +200,25 @@ fn dispatch_wrapped(command: cli::Command, save_dir: Option<PathBuf>) -> Result<
 fn dispatch_standalone(command: cli::Command, save_dir: Option<PathBuf>) -> Result<(), String> {
     let _lease = presentation::editor_lease()?;
     match command {
-        cli::Command::Region => capture_session(false, None, save_dir),
-        cli::Command::Screen => capture_session(true, None, save_dir),
+        cli::Command::Region => capture_session(false, None, save_dir, None),
+        cli::Command::Screen => capture_session(true, None, save_dir, None),
         cli::Command::OnOutput { command, name } => match *command {
-            cli::Command::Region => capture_session(false, Some(name), save_dir),
-            cli::Command::Screen => capture_session(true, Some(name), save_dir),
+            cli::Command::Region => capture_session(false, Some(name), save_dir, None),
+            cli::Command::Screen => capture_session(true, Some(name), save_dir, None),
             _ => Err("--standalone 仅用于截图".into()),
         },
         _ => Err("--standalone 仅用于截图".into()),
     }
+}
+
+fn capture_to_session(path: &Path, output: Option<String>) -> Result<(), String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(format!("输出目录不存在: {}", parent.display()));
+    }
+    let _lease = presentation::editor_lease()?;
+    capture_session(false, output, None, Some(path.to_path_buf()))
 }
 
 fn capture_or_forward(
@@ -224,49 +236,72 @@ fn capture_or_forward(
     if let Some(reply) = daemon::send(&request)? {
         return reply.ok.then_some(()).ok_or(reply.message);
     }
-    capture_session(direct_edit, output, Some(directory))
+    capture_session(direct_edit, output, Some(directory), None)
 }
 
 fn capture_session(
     direct_edit: bool,
     output: Option<String>,
     save_dir: Option<PathBuf>,
+    capture_to: Option<PathBuf>,
 ) -> Result<(), String> {
     // standalone 和转发失败的本地路径均已持有编辑器共享锁。
     let started = Instant::now();
     let trace = std::env::var_os("BABRY_TRACE").is_some();
     let x11 = babry::clipboard::x11_session();
-    let (selected, source) = if x11 {
+    let mut captured: Vec<(compositor::OutputInfo, babry::shm_image::ShmImage)> = if x11 {
         let selected = compositor::select_output(&compositor::outputs()?, output.as_deref())?;
         let image = x11_capture(&selected)?;
-        (selected, image)
+        vec![(selected, image)]
+    } else if !direct_edit && output.is_none() {
+        match screencopy::capture_all(None) {
+            Ok(results) => results,
+            Err(_) if compositor::Backend::detect().ok() == Some(compositor::Backend::Kde) => {
+                let selected = compositor::select_output(&compositor::outputs()?, None)?;
+                let image = kde::capture(&selected.name)?;
+                vec![(selected, image)]
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         match screencopy::capture_selected(output.as_deref()) {
-            Ok(result) => result,
+            Ok(result) => vec![result],
             Err(_) if compositor::Backend::detect().ok() == Some(compositor::Backend::Kde) => {
                 let selected =
                     compositor::select_output(&compositor::outputs()?, output.as_deref())?;
                 let image = kde::capture(&selected.name)?;
-                (selected, image)
+                vec![(selected, image)]
             }
             Err(error) => return Err(error),
         }
     };
+    let primary_idx = captured
+        .iter()
+        .position(|(info, _)| info.focused)
+        .unwrap_or(0);
+    let (selected, source) = captured.swap_remove(primary_idx);
     if trace {
         eprintln!(
-            "babry: 截图完成 {}x{} {:.1}ms",
+            "babry: 截图完成 {}x{} (+{}屏) {:.1}ms",
             source.width(),
             source.height(),
+            captured.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
     }
-    let directory = config::resolve_save_dir(save_dir.as_deref())?;
+    let directory = if capture_to.is_some() {
+        PathBuf::new()
+    } else {
+        config::resolve_save_dir(save_dir.as_deref())?
+    };
     let (settings, niri_config) = config::EditorSettings::load(true)?;
-    babry::ocr_worker::launch(&settings.ocr);
+    if capture_to.is_none() {
+        babry::ocr_worker::launch(&settings.ocr);
+    }
     let full = babry::core::RectPx::new(0, 0, source.width(), source.height());
     let source = Arc::new(source);
-    let (candidates, selection) = if direct_edit {
-        (None, full)
+    let (candidates, selection, seeds, extra_screens) = if direct_edit {
+        (None, full, Vec::new(), Vec::new())
     } else {
         // X11 下没有合成器窗口信息，只用 CV 分析。
         let seeds = if x11 {
@@ -278,10 +313,25 @@ fn capture_session(
                 &niri_config,
             )
         };
+        let extra_screens = captured
+            .into_iter()
+            .map(|(info, img)| {
+                let extra_seeds = compositor::window_seeds_with_config(
+                    &info,
+                    (img.width(), img.height()),
+                    &niri_config,
+                );
+                editor::ExtraScreen {
+                    source: Arc::new(img),
+                    output_info: info,
+                    seeds: extra_seeds,
+                }
+            })
+            .collect();
         // 智能选区分析与 Wayland 初始化并行；首帧先显示合成器给出的焦点窗口。
         let selection = seeds.first().map(|seed| seed.preferred).unwrap_or(full);
         let image = source.clone();
-        let pending = smart_select::Pending::spawn(seeds, move |seeds| {
+        let pending = smart_select::Pending::spawn(seeds.clone(), move |seeds| {
             let started = Instant::now();
             let candidates = smart_select::detect_windows(&image, seeds);
             if trace {
@@ -293,7 +343,7 @@ fn capture_session(
             }
             candidates
         })?;
-        (Some(pending), selection)
+        (Some(pending), selection, seeds, extra_screens)
     };
     launch_editor(EditorLaunch {
         source,
@@ -302,7 +352,10 @@ fn capture_session(
         direct_edit,
         canvas: false,
         save_dir: directory,
+        capture_to,
         candidates,
+        seeds,
+        extra_screens,
         settings,
         x11,
     })
@@ -315,7 +368,10 @@ struct EditorLaunch {
     direct_edit: bool,
     canvas: bool,
     save_dir: PathBuf,
+    capture_to: Option<PathBuf>,
     candidates: Option<smart_select::Pending>,
+    seeds: Vec<compositor::WindowSeed>,
+    extra_screens: Vec<editor::ExtraScreen>,
     settings: config::EditorSettings,
     x11: bool,
 }
@@ -329,6 +385,7 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
             direct_edit: launch.direct_edit,
             canvas: launch.canvas,
             save_dir: launch.save_dir,
+            capture_to: launch.capture_to,
             candidates: launch.candidates,
             settings: launch.settings,
         });
@@ -338,11 +395,14 @@ fn launch_editor(launch: EditorLaunch) -> Result<(), String> {
         direct_edit: launch.direct_edit,
         canvas: launch.canvas,
         save_dir: launch.save_dir,
+        capture_to: launch.capture_to,
         output: Some(launch.selected.name.clone()),
         logical: (launch.selected.width, launch.selected.height),
         selection: launch.selection,
         candidates: launch.candidates,
+        seeds: launch.seeds,
         output_info: Some(launch.selected),
+        extra_screens: launch.extra_screens,
         settings: launch.settings,
     })
 }
@@ -371,7 +431,10 @@ fn edit_image_session(
         direct_edit: true,
         canvas: true,
         save_dir: directory,
+        capture_to: None,
         candidates: None,
+        seeds: Vec::new(),
+        extra_screens: Vec::new(),
         settings,
         x11: babry::clipboard::x11_session(),
     })

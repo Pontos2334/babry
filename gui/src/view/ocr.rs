@@ -763,16 +763,17 @@ impl Center {
                 col()
                     .min_w_0()
                     .flex_1()
-                    .child(strong("Python 依赖环境", 13., t.ink))
+                    .gap(px(2.))
+                    .child(medium("Python 依赖环境", 13.5, t.ink))
                     .child(text("依赖隔离保存在 ~/.config/babry/ocr/", 11.5, t.muted)),
             )
-            .child(text(
+            .child(medium(
                 self.manager
                     .env_label
                     .clone()
                     .unwrap_or_else(|| "检测中…".into()),
                 12.,
-                t.accent,
+                t.ink,
             ));
 
         let mirror_row = |kind: MirrorKind| {
@@ -782,17 +783,18 @@ impl Center {
                 !presets.iter().any(|(_, _, val)| *val == Some(url))
             });
             col()
-                .px(px(12.))
-                .py(px(8.))
-                .gap(px(6.))
+                .px(px(20.))
+                .py(px(12.))
+                .gap(px(8.))
                 .child(
                     row()
-                        .gap(px(8.))
+                        .gap(px(10.))
                         .child(
                             col()
                                 .min_w_0()
                                 .flex_1()
-                                .child(strong(kind.title(), 13., t.ink))
+                                .gap(px(2.))
+                                .child(medium(kind.title(), 13.5, t.ink))
                                 .child(
                                     text(
                                         current.unwrap_or(kind.default_hint()).to_owned(),

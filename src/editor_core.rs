@@ -66,11 +66,12 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Destination {
     Save,
     Copy,
     Pin,
+    File(PathBuf),
 }
 
 /// 共享只读截图和字体映射，仅复制用户的标注，排除悬停框和 OCR 提示。
@@ -89,6 +90,16 @@ impl Snapshot {
         dest: Destination,
         compression: png::Compression,
     ) -> Result<(), String> {
+        if let Destination::File(target) = dest {
+            return export::save_with_compression(
+                &target,
+                &self.source,
+                self.selection,
+                &self.marks,
+                &mut self.fonts,
+                compression,
+            );
+        }
         let path = export::save_new(
             &config::output_path(&directory)?,
             &self.source,
@@ -115,6 +126,7 @@ impl Snapshot {
                     .spawn()
                     .map_err(|e| format!("无法启动贴图: {e}"))?;
             }
+            Destination::File(_) => unreachable!(),
         }
         Ok(())
     }
@@ -306,6 +318,7 @@ pub struct Core {
     pub ctrl: bool,
     pub shift: bool,
     pub save_dir: PathBuf,
+    pub capture_to: Option<PathBuf>,
     pub output_name: Option<String>,
     pub ocr_config: OcrConfig,
     compression: png::Compression,
@@ -334,6 +347,7 @@ pub struct CoreInit {
     pub direct_edit: bool,
     pub canvas: bool,
     pub save_dir: PathBuf,
+    pub capture_to: Option<PathBuf>,
     pub output: Option<String>,
     pub candidates: Option<smart_select::Pending>,
     pub settings: config::EditorSettings,
@@ -399,6 +413,7 @@ impl Core {
             ctrl: false,
             shift: false,
             save_dir: init.save_dir,
+            capture_to: init.capture_to,
             output_name: init.output,
             ocr_config: init.settings.ocr,
             compression: init.settings.compression,
@@ -432,6 +447,74 @@ impl Core {
             core.view = (-win_x, -win_y);
         }
         core
+    }
+
+    pub fn is_exporting(&self) -> bool {
+        self.export_pending.is_some()
+    }
+
+    /// 切换到另一块显示器的截图上下文，复用字体、HUD 外挂与工具配置，返回旧屏候选缓存。
+    pub fn switch_screen(
+        &mut self,
+        source: Arc<ShmImage>,
+        logical: (u32, u32),
+        output_name: Option<String>,
+        selection: RectPx,
+        candidates_ready: Option<Vec<smart_select::Candidate>>,
+        mut candidates_pending: Option<smart_select::Pending>,
+        pointer: Option<(f64, f64)>,
+    ) -> (Vec<smart_select::Candidate>, Option<smart_select::Pending>) {
+        let physical = (source.width(), source.height());
+        let full = RectPx::new(0, 0, physical.0, physical.1);
+        let next_candidates = candidates_ready.unwrap_or_else(|| {
+            candidates_pending
+                .as_mut()
+                .map(|p| std::mem::take(&mut p.windows))
+                .unwrap_or_default()
+        });
+        let old_candidates = std::mem::replace(&mut self.candidates, next_candidates);
+        let old_pending = std::mem::replace(&mut self.candidates_pending, candidates_pending);
+        self.source = source;
+        self.physical = physical;
+        self.logical = logical;
+        self.view = (0, 0);
+        self.canvas = false;
+        self.window = full;
+        self.backdrop = None;
+        self.selection = selection;
+        self.snapped = selection != full;
+        self.hovered = pointer.is_some();
+        self.pending_motion = None;
+        self.hover = Default::default();
+        self.nudge_anchor = None;
+        self.ui.editing = false;
+        self.ui.toolbar_position = None;
+        self.ui.menu = None;
+        self.ui.pressed = None;
+        self.ui.number_input = None;
+        self.ui.ocr_result = None;
+        self.ui.notice = None;
+        self.ui.error = None;
+        self.ui.picker.input = None;
+        self.ui.picker.sampling = false;
+        self.ui.pointer = pointer.unwrap_or((-1.0, -1.0));
+        self.marks.clear();
+        self.pending = None;
+        self.picked = None;
+        self.transform_origin = None;
+        self.edits.clear();
+        self.redo.clear();
+        self.text_editing = false;
+        self.preedit.clear();
+        self.pointer_drag = None;
+        self.output_name = output_name;
+        self.history_epoch = self.history_epoch.wrapping_add(1);
+        self.damaged.clear();
+        if let Some(pos) = pointer {
+            self.hover_selection(pos);
+        }
+        self.dirty = true;
+        (old_candidates, old_pending)
     }
 
     pub fn begin_capture(&mut self, status: String) {
@@ -1246,10 +1329,11 @@ impl Core {
         let snapshot = self.snapshot();
         let directory = self.save_dir.clone();
         let output = self.output_name.clone();
-        let (compression, message) = match dest {
+        let (compression, message) = match &dest {
             Destination::Save => (self.compression, "正在保存…"),
             Destination::Copy => (png::Compression::Fast, "正在保存并复制…"),
             Destination::Pin => (png::Compression::Fast, "正在贴图…"),
+            Destination::File(_) => (png::Compression::Fast, "正在导出…"),
         };
         self.export_pending = Some(Job::spawn("babry-export", move || {
             snapshot.export(directory, output, dest, compression)
@@ -1273,6 +1357,16 @@ impl Core {
 
     pub fn pin(&mut self) -> Result<(), String> {
         self.start_export(Destination::Pin)
+    }
+
+    fn confirm_selection(&mut self) {
+        self.nudge_anchor = None;
+        if let Some(path) = self.capture_to.clone() {
+            let result = self.start_export(Destination::File(path));
+            self.report(result);
+        } else {
+            self.ui.editing = true;
+        }
     }
 
     pub fn report(&mut self, result: Result<(), String>) {
@@ -2169,7 +2263,7 @@ impl Core {
             let click = matches!(drag,Some(PointerDrag::Select{start}) if
                 (start.0-position.0).abs().max((start.1-position.1).abs()) < 3.);
             if click || (self.selection.width > 2 && self.selection.height > 2) {
-                self.ui.editing = true;
+                self.confirm_selection();
             }
         }
         self.dirty = true;
@@ -2278,7 +2372,7 @@ impl Core {
     }
 
     pub fn pin_selection(&mut self) -> bool {
-        if !self.can_export_shortcut() {
+        if !self.can_export_shortcut() || self.capture_to.is_some() {
             return false;
         }
         let result = self.pin();
@@ -2406,8 +2500,12 @@ impl Core {
             let pressed =
                 |name: &str| crate::shortcuts::matches_key(name, key, ctrl, self.alt, shift);
             if pressed(&self.shortcuts.copy_save) {
-                let result = self.copy();
-                self.report(result);
+                if self.capture_to.is_some() {
+                    self.confirm_selection();
+                } else {
+                    let result = self.copy();
+                    self.report(result);
+                }
                 return;
             }
             if pressed(&self.shortcuts.pin) {
@@ -2439,16 +2537,20 @@ impl Core {
             Keysym::z | Keysym::Z if ctrl => self.undo(),
             Keysym::y | Keysym::Y if ctrl => self.redo(),
             Keysym::s | Keysym::S if ctrl => {
-                let result = self.save();
-                self.report(result);
+                if let Some(path) = self.capture_to.clone() {
+                    let result = self.start_export(Destination::File(path));
+                    self.report(result);
+                } else {
+                    let result = self.save();
+                    self.report(result);
+                }
             }
-            Keysym::c | Keysym::C if ctrl => {
+            Keysym::c | Keysym::C if ctrl && self.capture_to.is_none() => {
                 let result = self.copy();
                 self.report(result);
             }
             Keysym::Return | Keysym::KP_Enter if !self.ui.editing => {
-                self.nudge_anchor = None;
-                self.ui.editing = true;
+                self.confirm_selection();
             }
             _ => {}
         }
@@ -2509,6 +2611,7 @@ mod tests {
             direct_edit: false,
             canvas: false,
             save_dir: PathBuf::new(),
+            capture_to: None,
             output: None,
             candidates: Some(Pending {
                 windows: Vec::new(),
@@ -2635,6 +2738,29 @@ mod tests {
         core.save().unwrap();
         wait_job(&mut core);
         assert!(core.exit && core.ui.error.is_none());
+    }
+
+    #[test]
+    fn capture_to_writes_target_on_confirm_and_cancel_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("capture.png");
+
+        let (mut core, _, _) = setup();
+        core.capture_to = Some(target.clone());
+        core.selection = RectPx::new(2, 4, 48, 36);
+        core.key(Keysym::Return, None);
+        assert!(!core.ui.editing);
+        wait_job(&mut core);
+        assert!(core.exit && core.ui.error.is_none());
+        let image = ShmImage::read_png(&target).unwrap();
+        assert_eq!((image.width(), image.height()), (48, 36));
+
+        let canceled = dir.path().join("canceled.png");
+        let (mut core, _, _) = setup();
+        core.capture_to = Some(canceled.clone());
+        core.key(Keysym::Escape, None);
+        assert!(core.exit);
+        assert!(!canceled.exists());
     }
 
     #[test]
@@ -3106,5 +3232,40 @@ mod tests {
             .unwrap();
         assert_eq!(pending.ready.read(&mut [0]).unwrap(), 0);
         assert_eq!(pending.result.try_recv().unwrap(), windows());
+    }
+
+    #[test]
+    fn switch_screen_swaps_output_state_and_returns_cached_candidates() {
+        let (mut core, _tx, _signal) = setup();
+        core.output_name = Some("DP-2".into());
+        core.candidates = windows();
+        core.ui.editing = true;
+        let next_source = Arc::new(ShmImage::new(1600, 900, 1600 * 4).unwrap());
+        let next_box = RectPx::new(100, 80, 400, 300);
+        let next_candidates = vec![Candidate {
+            rect: next_box,
+            quality: 1.0,
+            seed: true,
+            primary: true,
+            layer: 0,
+        }];
+        let (old_candidates, old_pending) = core.switch_screen(
+            next_source,
+            (800, 450),
+            Some("DP-1".into()),
+            next_box,
+            Some(next_candidates),
+            None,
+            Some((120.0, 90.0)),
+        );
+        assert_eq!(old_candidates, windows());
+        assert!(old_pending.is_some());
+        assert_eq!(core.output_name.as_deref(), Some("DP-1"));
+        assert_eq!(core.physical, (1600, 900));
+        assert_eq!(core.logical, (800, 450));
+        assert!(!core.ui.editing);
+        assert!(core.hovered);
+        assert_eq!(core.selection, next_box);
+        assert!(core.dirty);
     }
 }

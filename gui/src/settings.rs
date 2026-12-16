@@ -95,7 +95,9 @@ fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
 #[derive(Clone, PartialEq)]
 pub struct Values {
     pub hover_mask: bool,
+    pub follow_pointer: bool,
     pub pin_history: bool,
+    pub pin_window_mode: bool,
     pub text_lines: usize,
     pub shortcuts: babry::shortcuts::Shortcuts,
     pub appearance: Appearance,
@@ -150,7 +152,9 @@ impl Settings {
         let ocr = editor.ocr;
         let original = Values {
             hover_mask: editor.hover_mask,
+            follow_pointer: editor.follow_pointer,
             pin_history: editor.pin_history,
+            pin_window_mode: editor.pin_window_mode,
             text_lines: editor.text_lines,
             shortcuts: editor.shortcuts,
             appearance: read_appearance(&doc)?,
@@ -227,6 +231,14 @@ impl Settings {
                 Value::from(b.hover_mask),
             )?;
         }
+        if b.follow_pointer != a.follow_pointer {
+            set(
+                &mut doc,
+                &["capture"],
+                "follow_pointer",
+                Value::from(b.follow_pointer),
+            )?;
+        }
         if b.text_lines != a.text_lines {
             set(
                 &mut doc,
@@ -237,6 +249,14 @@ impl Settings {
         }
         if b.pin_history != a.pin_history {
             set(&mut doc, &["pin"], "history", Value::from(b.pin_history))?;
+        }
+        if b.pin_window_mode != a.pin_window_mode {
+            set(
+                &mut doc,
+                &["pin"],
+                "window_mode",
+                Value::from(b.pin_window_mode),
+            )?;
         }
         for (name, old, new) in [
             ("pin", &a.shortcuts.pin, &b.shortcuts.pin),
@@ -448,9 +468,16 @@ mod tests {
         let path = dir.path().join("config.toml");
         fs::write(&path, "[capture]\nother = 1 # keep\n").unwrap();
         let mut settings = Settings::load(path.clone()).unwrap();
-        assert!(!settings.draft.hover_mask && settings.draft.pin_history);
+        assert!(
+            !settings.draft.hover_mask
+                && settings.draft.follow_pointer
+                && settings.draft.pin_history
+                && settings.draft.pin_window_mode
+        );
         settings.draft.hover_mask = true;
+        settings.draft.follow_pointer = false;
         settings.draft.pin_history = false;
+        settings.draft.pin_window_mode = false;
         settings.draft.text_lines = 3;
         settings.draft.shortcuts.pin = "Ctrl+2".into();
         settings.draft.shortcuts.copy_save = "F8".into();
