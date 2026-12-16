@@ -1,6 +1,7 @@
 //! 工作台使用固定侧栏和一个可滚动的内容区。业务状态不依赖主题、窗口尺寸或页面布局。
 mod font;
 mod ocr;
+mod preferences;
 use crate::{
     artwork,
     design::*,
@@ -26,14 +27,18 @@ use std::{
 pub enum Page {
     Home,
     General,
+    Capture,
+    Keys,
     Brushes,
     Ocr,
 }
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Home => "截图",
+            Self::Home => "工作台",
             Self::General => "常规设置",
+            Self::Capture => "截图与贴图",
+            Self::Keys => "快捷键",
             Self::Brushes => "标注工具",
             Self::Ocr => "OCR 识别",
         }
@@ -42,6 +47,8 @@ impl Page {
         match self {
             Self::Home => Icon::Capture,
             Self::General => Icon::Settings,
+            Self::Capture => Icon::Paste,
+            Self::Keys => Icon::Keyboard,
             Self::Brushes => Icon::Pencil,
             Self::Ocr => Icon::Ocr,
         }
@@ -50,6 +57,8 @@ impl Page {
         match self {
             Self::Home => "nav-capture",
             Self::General => "nav-general",
+            Self::Capture => "nav-selection",
+            Self::Keys => "nav-keys",
             Self::Brushes => "nav-tools",
             Self::Ocr => "nav-ocr",
         }
@@ -82,6 +91,8 @@ pub struct Center {
     model: Result<Settings, String>,
     themes: Vec<ThemeInfo>,
     theme_dropdown_open: bool,
+    recording: Option<preferences::Binding>,
+    keys_installed: bool,
     manager: ocr::Manager,
     font: font::FontPicker,
     system_en_font: Option<String>,
@@ -129,6 +140,8 @@ impl Center {
             model: load(),
             themes: theme::list_themes(),
             theme_dropdown_open: false,
+            recording: None,
+            keys_installed: babry::niri_keys::installed(),
             manager: ocr::Manager::default(),
             font: font::FontPicker::default(),
             system_en_font: babry::font::default_en_family(),
@@ -163,6 +176,7 @@ impl Center {
         self.manager.picker = None;
         self.theme_dropdown_open = false;
         self.font.close();
+        self.recording = None;
         self.page = page;
         if page == Page::General {
             self.themes = theme::list_themes();
@@ -185,12 +199,9 @@ impl Center {
         if self.manager.busy {
             return;
         }
+        self.recording = None;
         let old = self.model.as_ref().ok().and_then(Settings::active_worker);
-        let old_theme = self
-            .model
-            .as_ref()
-            .ok()
-            .map(|p| p.draft.theme.clone());
+        let old_theme = self.model.as_ref().ok().map(|p| p.draft.theme.clone());
         let result = match &mut self.model {
             Ok(p) => p.save(),
             Err(e) => Err(e.clone()),
@@ -198,6 +209,7 @@ impl Center {
         self.error = result.is_err();
         self.status = result.map_or_else(|e| e, |()| "已保存".into());
         if !self.error {
+            self.keys_installed = babry::niri_keys::installed();
             self.theme_dropdown_open = false;
             self.sync_worker(old, false, cx);
             if let Some(theme_id) = old_theme
@@ -238,9 +250,19 @@ impl Center {
             .or_else(|| self.system_en_font.clone())
             .unwrap_or_else(|| "sans-serif".into());
         let mut f = gpui::font(en);
-        if let Some(zh) = self.model.as_ref().ok().and_then(|p| p.draft.font.zh.clone()) {
-            f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![zh]));
-        }
+        let zh = self
+            .model
+            .as_ref()
+            .ok()
+            .and_then(|p| p.draft.font.zh.clone());
+        let families = zh
+            .into_iter()
+            .chain([
+                "Noto Sans CJK SC".to_owned(),
+                "Source Han Sans CN".to_owned(),
+            ])
+            .collect();
+        f.fallbacks = Some(gpui::FontFallbacks::from_fonts(families));
         f
     }
     fn launch(&mut self, args: Vec<OsString>, cx: &mut Context<Self>) {
@@ -296,24 +318,24 @@ impl Center {
         })
         .detach();
     }
-    fn sidebar(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
+    fn sidebar(&self, l: Layout, t: Theme, compact: bool, cx: &Context<Self>) -> Div {
         let nav = |page: Page| {
             let on = self.page == page;
             hot(page.id(), t)
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(8.))
-                .h(px(32.))
+                .gap(px(10.))
+                .h(px(if compact { 31. } else { 38. }))
                 .px(px(10.))
-                .rounded_full()
+                .rounded(px(8.))
                 .when(on, |s| s.bg(rgb(t.tint)))
                 .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
-                .child(page.icon().draw(16., if on { t.on_tint } else { t.muted }))
+                .child(page.icon().draw(17., if on { t.on_tint } else { t.muted }))
                 .child(if on {
-                    strong(page.title(), 13., t.on_tint)
+                    strong(page.title(), 14., t.on_tint)
                 } else {
-                    text(page.title(), 13., t.ink)
+                    text(page.title(), 14., t.ink)
                 })
                 .on_click(cx.listener(move |s, _, _, cx| s.switch(page, cx)))
         };
@@ -325,28 +347,31 @@ impl Center {
             .bg(rgb(t.rail))
             .border_r_1()
             .border_color(rgb(t.line))
-            .px(px(8.))
-            .pt(px(8.))
+            .px(px(10.))
+            .pt(px(if compact { 8. } else { 16. }))
+            .gap(px(3.))
             .child(
                 row()
                     .flex_none()
-                    .h(px(24.))
+                    .h(px(32.))
                     .px(px(6.))
-                    .gap(px(5.))
-                    .mb(px(6.))
+                    .gap(px(8.))
+                    .mb(px(14.))
                     .child(
                         gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(
                             crate::icons::LOGO.into(),
                         )))
-                        .size(px(24.))
+                        .size(px(30.))
                         .flex_none(),
                     )
-                    .child(strong("Babry", 16., t.ink)),
+                    .child(strong("Babry", 19., t.ink)),
             )
             .child(nav(Page::Home))
-            .child(div().h(px(16.)).flex_none())
+            .when(!compact, |d| d.child(div().h(px(16.)).flex_none()))
             .child(group_name("偏好设置"))
             .child(nav(Page::General))
+            .child(nav(Page::Capture))
+            .child(nav(Page::Keys))
             .child(nav(Page::Brushes))
             .child(nav(Page::Ocr))
             .child(div().flex_1())
@@ -354,7 +379,7 @@ impl Center {
             .child(
                 row()
                     .flex_none()
-                    .h(px(36.))
+                    .h(px(46.))
                     .gap(px(6.))
                     .px(px(5.))
                     .child(
@@ -366,7 +391,7 @@ impl Center {
                     )
                     .child(
                         text(
-                            self.daemon.0.clone(),
+                            self.daemon.0.replace("后台运行中：空闲", "后台运行中"),
                             11.,
                             if self.daemon.1 { t.green } else { t.muted },
                         )
@@ -388,17 +413,19 @@ impl Center {
     fn header(&self, l: Layout, t: Theme, cx: &Context<Self>) -> Div {
         row()
             .flex_none()
-            .h(px(62.))
+            .h(px(82.))
             .px(px(l.inset))
             .justify_between()
             .child(
                 col()
                     .flex_1()
-                    .child(strong(self.page.title(), 20., t.ink))
+                    .child(strong(self.page.title(), 23., t.ink))
                     .child(text(
                         match self.page {
                             Page::Home => "新建截图，或继续标注已有图片",
-                            Page::General => "管理界面外观、字体、保存位置和截图选项",
+                            Page::General => "选择工作台和截图工具栏的外观",
+                            Page::Capture => "调整选区显示、保存位置和贴图顺序",
+                            Page::Keys => "点击按键即可更改快捷键",
                             Page::Brushes => "配置工具的默认值与可用范围",
                             Page::Ocr => "安装、切换和管理本地识别引擎",
                         },
@@ -418,8 +445,8 @@ impl Center {
                         }
                     }),
                 )
-                .rounded_full()
-                .bg(rgb(t.control)),
+                .rounded(px(7.))
+                .size(px(30.)),
             )
     }
     fn home(&self, t: Theme, cx: &Context<Self>) -> Div {
@@ -434,7 +461,7 @@ impl Center {
                 .flex()
                 .flex_none()
                 .items_center()
-                .min_h(px(48.))
+                .min_h(px(64.))
                 .gap(px(10.))
                 .px(px(12.))
                 .hover(move |s| s.bg(rgb(t.hover)))
@@ -554,11 +581,7 @@ impl Center {
                             col()
                                 .min_w_0()
                                 .flex_1()
-                                .child(text(
-                                    label,
-                                    12.5,
-                                    if selected { t.on_tint } else { t.ink },
-                                ))
+                                .child(text(label, 12.5, if selected { t.on_tint } else { t.ink }))
                                 .child(text(
                                     subtitle,
                                     10.5,
@@ -580,37 +603,22 @@ impl Center {
         })
     }
     fn general(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
-        let options = [
-            ("theme-system", "跟随系统", Appearance::System),
-            ("theme-light", "浅色", Appearance::Light),
-            ("theme-dark", "深色", Appearance::Dark),
-        ];
-        let appearance = list_row()
-            .child(tile(Icon::Sun, t))
-            .child(desc("界面外观", "同步应用于工作台与截图编辑工具栏", t))
-            .child(
-                cluster(t).children(options.into_iter().map(|(id, name, a)| {
-                    segment(
-                        id,
-                        name,
-                        p.draft.appearance == a,
-                        t,
-                        cx.listener(move |s, _, _, cx| {
-                            if let Ok(p) = &mut s.model {
-                                p.draft.appearance = a;
-                            }
-                            s.changed(cx);
-                        }),
-                    )
-                })),
-            );
+        col()
+            .gap(px(24.))
+            .child(section("外观模式", self.appearance_options(p, t, cx), t))
+            .when(should_show_theme_switcher(&self.themes), |d| {
+                d.child(group(t).child(self.theme_row(p, t, cx)))
+            })
+            .child(self.font_section(p, t, cx))
+    }
+    fn capture_options(&self, p: &Settings, t: Theme, cx: &Context<Self>) -> Div {
         let folder = list_row()
-            .child(tile_tinted(Icon::Folder, t.green_tint, t.on_green_tint))
+            .child(tile(Icon::Folder, t))
             .child(
                 col()
                     .min_w_0()
                     .flex_1()
-                    .child(text("保存位置", 13., t.ink))
+                    .child(strong("保存位置", 14., t.ink))
                     .child(
                         text(
                             p.draft.dir.clone().unwrap_or_else(|| "系统图片目录".into()),
@@ -636,7 +644,7 @@ impl Center {
             })
             .child(button(
                 "dir-pick",
-                "选择目录…",
+                "更改目录",
                 false,
                 t,
                 cx.listener(|s, _, _, cx| s.choose(true, cx)),
@@ -654,7 +662,27 @@ impl Center {
         let border = group(t)
             .child(
                 list_row()
-                    .child(desc("吸附时包含窗口边框", "使用滚轮可切换到窗口内容", t))
+                    .child(desc(
+                        "悬停时压暗选区外",
+                        "关闭后仅在框选、微调和确认时压暗背景",
+                        t,
+                    ))
+                    .child(toggle(
+                        "hover-mask",
+                        p.draft.hover_mask,
+                        t,
+                        cx.listener(|s, _, _, cx| {
+                            if let Ok(p) = &mut s.model {
+                                p.draft.hover_mask = !p.draft.hover_mask;
+                            }
+                            s.changed(cx);
+                        }),
+                    )),
+            )
+            .child(divider(t))
+            .child(
+                list_row()
+                    .child(desc("包含窗口边框", "在 niri 中吸附窗口时保留外框", t))
                     .child(toggle(
                         "border",
                         p.draft.niri.include_border,
@@ -710,27 +738,70 @@ impl Center {
                             )),
                     ),
             );
-        let appearance_group = group(t)
-            .child(appearance)
-            .when(should_show_theme_switcher(&self.themes), |g| {
-                g.child(divider(t)).child(self.theme_row(p, t, cx))
-            })
-            .child(divider(t))
-            .child(folder);
         col()
-            .gap(px(13.))
-            .child(section("外观与存储", appearance_group, t))
+            .gap(px(20.))
+            .child(section("智能选区", border, t))
+            .child(section("文件", group(t).child(folder), t))
             .when(std::env::var_os("BABRY_SAVE_DIR").is_some(), |d| {
                 d.child(text("保存位置正在使用 BABRY_SAVE_DIR 的值。", 11.5, t.warn))
             })
-            .child(self.font_section(p, t, cx))
-            .child(section("智能选区 · Wayland / niri", border, t))
             .child(section(
-                "OCR 文字识别",
+                "贴图",
                 group(t)
-                    .child(self.ocr_autostart_row(p, t, cx))
+                    .child(
+                        list_row()
+                            .child(desc(
+                                "依次贴出历史图片",
+                                "先贴当前剪贴板内容，再贴历史图片和截图",
+                                t,
+                            ))
+                            .child(toggle(
+                                "pin-history",
+                                p.draft.pin_history,
+                                t,
+                                cx.listener(|s, _, _, cx| {
+                                    if let Ok(p) = &mut s.model {
+                                        p.draft.pin_history = !p.draft.pin_history;
+                                    }
+                                    s.changed(cx);
+                                }),
+                            )),
+                    )
                     .child(divider(t))
-                    .child(self.ocr_rows(p, t, cx)),
+                    .child(
+                        list_row()
+                            .child(desc(
+                                "文字贴图",
+                                "过长的文字只显示开头，原文保留在剪贴板",
+                                t,
+                            ))
+                            .child(
+                                cluster(t).children(
+                                    [
+                                        ("text-short", "3 行", 3),
+                                        ("text-medium", "8 行", 8),
+                                        ("text-long", "16 行", 16),
+                                    ]
+                                    .into_iter()
+                                    .map(
+                                        |(id, name, lines)| {
+                                            segment(
+                                                id,
+                                                name,
+                                                p.draft.text_lines == lines,
+                                                t,
+                                                cx.listener(move |s, _, _, cx| {
+                                                    if let Ok(p) = &mut s.model {
+                                                        p.draft.text_lines = lines;
+                                                    }
+                                                    s.changed(cx);
+                                                }),
+                                            )
+                                        },
+                                    ),
+                                ),
+                            ),
+                    ),
                 t,
             ))
     }
@@ -1059,10 +1130,10 @@ impl Center {
         } else if dirty {
             ("尚未保存", t.pink)
         } else {
-            ("没有待保存的更改", t.muted)
+            ("", t.muted)
         };
         row()
-            .min_h(px(35.))
+            .min_h(px(56.))
             .flex_none()
             .px(px(l.inset))
             .py(px(4.))
@@ -1086,7 +1157,9 @@ impl Center {
                     s.manager.confirm = None;
                     s.manager.picker = None;
                     s.theme_dropdown_open = false;
+                    s.recording = None;
                     s.font.close();
+                    s.keys_installed = babry::niri_keys::installed();
                     s.themes = theme::list_themes();
                     if let Ok(p) = &mut s.model
                         && p.dirty()
@@ -1115,9 +1188,9 @@ impl Center {
                     r.child(
                         row()
                             .flex_none()
-                            .h(px(28.))
+                            .h(px(32.))
                             .px(px(13.))
-                            .rounded_full()
+                            .rounded(px(7.))
                             .bg(rgb(t.control))
                             .child(text("保存更改", 12., t.muted)),
                     )
@@ -1133,6 +1206,8 @@ impl Render for Center {
         let body = match (self.page, &self.model) {
             (Page::Home, _) => self.home(t, cx),
             (Page::General, Ok(p)) => self.general(p, t, cx),
+            (Page::Capture, Ok(p)) => self.capture_options(p, t, cx),
+            (Page::Keys, Ok(p)) => self.key_options(p, t, cx),
             (Page::Brushes, Ok(p)) => self.brushes(p, t, cx),
             (Page::Ocr, Ok(p)) => self.ocr(p, t, cx),
             (_, Err(e)) => group(t)
@@ -1152,6 +1227,8 @@ impl Render for Center {
                     .id(match self.page {
                         Page::Home => "home-body",
                         Page::General => "general-body",
+                        Page::Capture => "selection-body",
+                        Page::Keys => "keys-body",
                         Page::Brushes => "tools-body",
                         Page::Ocr => "ocr-body",
                     })
@@ -1181,7 +1258,7 @@ impl Render for Center {
             .bg(rgb(t.paper))
             .text_color(rgb(t.ink))
             .capture_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
-                if s.handle_font_key(e, cx) {
+                if s.record_key(e, cx) || s.handle_font_key(e, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -1189,6 +1266,10 @@ impl Render for Center {
             .on_action(|_: &Prev, w, _| w.focus_prev())
             .on_action(cx.listener(|s, _: &Preferences, _, cx| s.switch(Page::General, cx)))
             .on_action(cx.listener(|s, _: &Close, _, cx| {
+                if s.recording.take().is_some() {
+                    cx.notify();
+                    return;
+                }
                 if s.theme_dropdown_open {
                     s.theme_dropdown_open = false;
                     cx.notify();
@@ -1213,7 +1294,7 @@ impl Render for Center {
                 }
             }))
             .capture_any_mouse_up(cx.listener(|s, _, _, _| s.sliding = false))
-            .child(self.sidebar(l, t, cx))
+            .child(self.sidebar(l, t, f32::from(w.viewport_size().height) < 430., cx))
             .child(content)
     }
 }

@@ -8,6 +8,18 @@
 
 用 `babry --settings` 打开设置，调整界面外观、保存路径、窗口边框和各个工具的默认参数。普通设置点击「保存更改」后生效。安装或删除 OCR 引擎会立即操作磁盘。[工作台与 OCR 说明](../gui/README.md) 包含硬件检测、模型大小和后台命令。
 
+### 截图与贴图快捷键
+
+在[「快捷键」页](images/workbench/shortcuts.png)点击键帽后按下新组合，按退格键清除，按 Esc 取消。可使用 Ctrl 或 Alt 组合键，也可使用 F1 到 F12。点击「恢复默认快捷键」后仍需保存。
+
+| 默认按键 | 操作 | 作用范围 |
+| --- | --- | --- |
+| `Ctrl+1` | 优先贴出选区，否则按[贴图顺序](#贴图阶段)读取剪贴板或历史图片 | 全局，`babry --pin-next` |
+| `` Ctrl+` `` | 关闭本次会话的所有贴图，保留原文件 | 全局，`babry --close-pins` |
+| 空格 | 复制选区与标注，同时保存 PNG | 截图与编辑，输入文字时保留空格 |
+
+在 niri 上，点击「应用到 niri」或运行 `babry --sync-shortcuts` 即可启用默认全局键。直接修改这两项并保存也会同步到 niri。全局键优先于应用内快捷键，例如浏览器的 `Ctrl+1`。要释放某个全局键，清除对应绑定后保存。其他桌面请[手动绑定命令](#合成器快捷键配置)。空格键由编辑器处理，无需全局绑定。
+
 ## 快速开始
 
 ### 1. 安装 Babry
@@ -97,6 +109,8 @@ gui/install.sh               # 可选：用户级安装，生成桌面入口
 
 在 Wayland 上，截图直接通过协议或合成器完成：niri/Hyprland 使用 `zwlr_screencopy`，KDE Plasma 6.8+ 调用 KWin 自带的 `org.kde.KWin.ScreenShot2`，都不需要 `grim`。复制图片需要 `wl-clipboard`；可选的 `notify-send` 用于状态通知。AUR 包已声明 Fontconfig、xkbcommon 和 Wayland 系统库依赖。
 
+Wayland 下读取剪贴板也需要 `wl-clipboard`。如果已有 `cliphist` 记录图片，Babry 可以依次贴出这些图片。无需额外启动历史服务即可使用当前剪贴板和已保存的截图。
+
 Arch Linux：
 
 ```bash
@@ -113,6 +127,9 @@ babry --smart          # 同上，显式使用智能选区
 babry --screen         # 截取全屏并直接进入编辑
 babry --pin image.png  # 将已有图片作为屏幕贴图
 babry --pin-clipboard  # 将剪贴板中的图片或文本直接贴图到桌面（不依赖 Qt）
+babry --pin-next       # 优先贴出选区，否则依次贴出剪贴板内容与历史图片
+babry --close-pins     # 关闭当前会话中的所有贴图
+babry --sync-shortcuts # 将全局贴图快捷键写入 niri 用户配置
 babry --edit image.png # 在编辑器中打开并重新标注已有图片
 babry --output DP-1 --screen # 指定显示器截图
 babry --list-outputs   # 列出当前会话的显示器信息
@@ -127,7 +144,7 @@ babry --help           # 查看完整帮助
 
 未配置时，图片保存到 `XDG_PICTURES_DIR` 环境变量指定的目录，否则使用 `~/Pictures`；没有 `HOME` 时使用当前目录。文件名为 `babry-年月日-时分秒-毫秒.png`。保存、复制和贴图都会先在此目录生成 PNG。复制、贴图和 OCR 优先使用快速无损压缩。显式保存使用均衡压缩，在配置文件的首个表头之前设置 `png_compression = "fast"` 可加快保存，文件通常会更大。可选值为 `fast`、`balanced`（默认）和 `high`。
 
-保存、复制和贴图在确认时固定选区和标注，交给后台线程编码。写入期间会显示进度提示，并暂停重复提交和编辑操作。成功后退出，失败时保留当前编辑内容供重试。OCR 的 PNG 编码也在后台运行，文件和 Unix socket 模式直接写入私有临时文件。
+编辑器导出时会固定选区和标注，交给后台线程编码。写入期间暂停重复提交和编辑操作。若 PNG 已写入但复制失败，错误提示会给出保存路径。直接从剪贴板生成的贴图使用临时文件，关闭时自动清理。OCR 的 PNG 编码也在后台运行，文件和 Unix socket 模式直接写入私有临时文件。
 
 持久设置可写入 `~/.config/babry/config.toml`；设置了 `XDG_CONFIG_HOME` 时，改用 `$XDG_CONFIG_HOME/babry/config.toml`。示例见 [config.example.toml](config.example.toml)：
 
@@ -184,7 +201,7 @@ BABRY_SAVE_DIR=~/Pictures/Babry babry
 
 ### OCR 后台
 
-在「常规设置」或「OCR 识别」页切换 **OCR 随 Babry 启动**，然后点击「保存更改」。两个页面共用 `[ocr]` 下的 `autostart`，默认开启。关闭后，Babry 下次启动时不预加载 OCR，已启用的 OCR 按钮仍可使用。安装或切换引擎会保留这项选择。旧版配置只有 `background` 时，沿用它的值。
+在「OCR 识别」页切换 **OCR 随 Babry 启动**，然后点击「保存更改」。此项对应 `[ocr]` 下的 `autostart`，默认开启。关闭后，Babry 下次启动时不预加载 OCR，已启用的 OCR 按钮仍可使用。安装或切换引擎会保留这项选择。旧版配置只有 `background` 时，沿用它的值。
 
 「OCR 识别」页的「启动」和「杀死」只改变当前后台进程。保存开关不会立即启停进程。要同时停止当前引擎并关闭自启动，请关闭开关、保存，再点「杀死」。使用 `babry --daemon` 时，手动停止后再次截图或打开设置不会触发预加载，重启 Babry 后台时才按开关决定。未运行常驻后台时，每次独立启动工作台或截图都会检查开关。
 
@@ -237,7 +254,7 @@ exec-once = babry --daemon
 
 ### 选区阶段
 
-1. **移动鼠标**时优先选中最上层浮窗内的控件。指针在 2 个逻辑像素内轻微抖动时保持当前选框，慢慢移动超过阈值仍可换框。
+1. **移动鼠标**时优先选中最上层浮窗内的控件。悬停或滚轮切换时，选框和尺寸标签跟随目标，背景保持原亮度。手动框选、按方向键微调或确认选区后，选框外才会变暗。要恢复悬停时的遮罩，可打开「截图与贴图 → 悬停时压暗选区外」。指针在 2 个逻辑像素内轻微抖动时保持当前选框，慢慢移动超过阈值仍可换框。
 2. **向上滚动**逐级扩大选区，直到全屏。保持指针位置向下滚动，就能沿原路径缩回。滚动后，指针在选框内移动不超过 24 个逻辑像素时保留手动选定的层级。
 3. **单击**或按 `Enter` 确认当前选框。即使后台分析刚好完成，也会保留已确认的区域。
 4. 按住拖动：移动超过 3px 后切换为手动框选；松开后确认区域。
@@ -322,7 +339,7 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
 - **吸管**　点击面板右上角的吸管后，在截图或已有标注上单击取色。取色时会隐藏工具栏，Esc 返回面板。
 - **笔迹预览**　宽屏下可在参数行选择预设粗细或字号，右侧显示颜色和粗细示意。窄屏下工具与色板会换行。
 - **历史**：`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Ctrl+Y` 重做。
-- **导出**：`Ctrl+S` 保存，`Ctrl+C` 复制，工具栏上的图钉用于贴图。
+- **导出**时按空格或 `Ctrl+C` 复制并保存，按 `Ctrl+S` 只保存。按 `Ctrl+1` 或点击工具栏图钉可贴出选区。
 
 #### 长截图预览与裁剪
 
@@ -340,6 +357,10 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
 长图最高 40000 px，启用内存限额时会根据剩余预算和选区宽度降低上限。达到上限后自动结束并保留已拼接的内容。若剩余预算不足以开始，请缩小选区或关闭部分贴图。
 
 ### 贴图阶段
+
+按 `Ctrl+1` 时，有可用选区就贴出选区。平时先贴当前剪贴板中的图片或文字，再按会从新到旧查找 cliphist 中最近 32 张图片，随后查找保存目录中最近 32 张 Babry 截图，跳过已经显示的图片。没有 cliphist 时直接查找截图。关闭「截图与贴图 → 依次贴出历史图片」可只使用当前剪贴板。
+
+文字会渲染成图片，默认预览开头最多 8 行、约 240 个字符，自动换行也计入行数。超出部分用省略号表示，剪贴板中的原文保持完整。可在「截图与贴图 → 文字贴图」选择 3、8 或 16 行。历史记录只读取图片用于贴图。
 
 通过工具栏的贴图按钮、`babry --pin <图片>` 或 `babry --pin-clipboard`（读取剪贴板中的图片、`file://` 图片文件或纯文本/HTML，无需 Qt），Babry 会以置顶无装饰窗口显示贴图，并沿边缘绘有 **1px 中性灰细边框**（Wayland 使用独立 1px `wl_subsurface` 边框，任意缩放下保持 1px 清晰且不修改原图）。贴图支持以下操作：
 
@@ -385,10 +406,12 @@ babry --output DP-1 --pin image.png
 
 ## 合成器快捷键配置
 
-编辑器和贴图都是 layer-shell 表面，不需要窗口规则。在 [niri](https://niri-wm.github.io/niri/Configuration:-Key-Bindings.html) 中可将以下绑定合并到现有的 `binds`。微调快捷键会全局生效，请选择未占用的组合。
+在 [niri](https://niri-wm.github.io/niri/Configuration:-Key-Bindings.html) 中，自动同步只维护顶层 `binds` 内带 `Babry pin shortcuts` 标记的区块。写入前会调用 `niri validate` 检查配置。如需手动维护，可把以下绑定合并到已有的全局 `binds`。已启用自动同步时请跳过两条 `Ctrl` 绑定，避免重复。
 
 ```kdl
 binds {
+    Ctrl+1 repeat=false { spawn "babry" "--pin-next"; }
+    Ctrl+grave repeat=false { spawn "babry" "--close-pins"; }
     Mod+Shift+S { spawn "babry"; }
     Mod+Shift+F { spawn "babry" "--screen"; }
     Mod+Shift+V { spawn "babry" "--pin-clipboard"; }
@@ -401,6 +424,8 @@ binds {
 使用 Hyprland 的 `hyprland.conf` 时，可使用以下绑定。按住微调组合键会重复执行。
 
 ```ini
+bind = CTRL, 1, exec, babry --pin-next
+bind = CTRL, grave, exec, babry --close-pins
 bind = SUPER SHIFT, S, exec, babry
 bind = SUPER SHIFT, F, exec, babry --screen
 bind = SUPER SHIFT, V, exec, babry --pin-clipboard

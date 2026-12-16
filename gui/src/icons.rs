@@ -18,7 +18,7 @@ macro_rules! symbols {
         impl AssetSource for Assets {
             fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static,[u8]>>> {
                 if path == LOGO {
-                    return Ok(Some(Cow::Borrowed(include_bytes!("../../docs/images/tray/24.png"))));
+                    return Ok(Some(Cow::Borrowed(include_bytes!("../../docs/images/tray/48.png"))));
                 }
                 let source = match path {
                     $(stringify!($name) => concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</svg>"),)+
@@ -34,6 +34,8 @@ macro_rules! symbols {
 }
 // 同一 24 单位网格、圆角线端；避免依赖平台是否装有某个 Unicode 图形字。
 symbols! {
+    Keyboard => r#"<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/>"#,
+    Check => r#"<path d="m5 12 4.5 4.5L19 7"/>"#,
     Capture => r#"<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><rect x="7.5" y="7.5" width="9" height="9" rx="1.5"/>"#,
     Settings => r#"<path d="M4 7h6m4 0h6M4 17h10m4 0h2"/><circle cx="12" cy="7" r="2.4"/><circle cx="16" cy="17" r="2.4"/>"#,
     Pencil => r#"<path d="m4 20 1-5 11-11a2.1 2.1 0 0 1 3 0l1 1a2.1 2.1 0 0 1 0 3L9 19l-5 1Zm10-14 4 4M5 15l4 4"/>"#,
@@ -41,7 +43,6 @@ symbols! {
     Picture => r#"<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.4"/><path d="m3.8 17 5.1-5.2 3 3.1 3.7-4 5.4 5.4"/>"#,
     Paste => r#"<path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-16h1a2 2 0 0 1 2 2v2"/><rect x="8" y="3" width="8" height="4" rx="1.6"/><rect x="12" y="12" width="9" height="9" rx="2"/>"#,
     Chevron => r#"<path d="m9 6 6 6-6 6"/>"#,
-    Sun => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>"#,
     Folder => r#"<path d="M3 7V5h7l2 3h9v11H3zM3 10h18"/>"#,
     Ocr => r#"<path d="M4.5 8.5V6.2a1.7 1.7 0 0 1 1.7-1.7h2.3M15.5 4.5h2.3a1.7 1.7 0 0 1 1.7 1.7v2.3M19.5 15.5v2.3a1.7 1.7 0 0 1-1.7 1.7h-2.3M8.5 19.5H6.2a1.7 1.7 0 0 1-1.7-1.7v-2.3M8.2 9.2h7.6M8.2 12.2h7.6M8.2 15.2h5.2"/>"#,
     Highlighter => r#"<path d="m4 16 11-12 5 5L9 20H4zM9 12l5 5M3 21h8"/>"#,

@@ -20,7 +20,7 @@
     <a href="docs/development.md">开发指南</a>
   </p>
   <img src="docs/images/selection-editor.png" width="100%" alt="Babry 深色编辑器实拍，在日落山景的选区里用白色箭头和文字标出山顶">
-  <p><sub>在原选区画箭头、输入文字，再按 Ctrl+C 复制。导出的图片只包含选区与标注。</sub></p>
+  <p><sub>在原选区画箭头、输入文字，再按空格复制并保存。导出的图片只包含选区与标注。</sub></p>
 </div>
 
 ## 快速开始
@@ -60,7 +60,9 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
 | 微调选区 | 用方向键移动 1 像素，按住 <kbd>Ctrl</kbd> 向外扩展对应边，加按 <kbd>Shift</kbd> 向内收回。[选区快捷键](docs/guide.md#按像素微调) |
 | 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。文字工具在画布上直接输入，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
 | 截完整页面 | 选中一个滚动区域，点长截图，向下滚动时在侧边实时预览。拖动上下手柄[边截边裁](docs/guide.md#长截图预览与裁剪)，停止后仍可调整或重置 |
-| 留一份对照 | 点图钉把截图置顶。滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭 |
+| 复制并保存 | 选框出现后或标注完成后，按 <kbd>空格</kbd> 复制图片并保存 PNG。输入文字时仍可正常打空格 |
+| 依次贴图 | 按 <kbd>Ctrl</kbd> + <kbd>1</kbd> 贴出选区。平时先贴剪贴板中的图片或文字，再按可依次贴出历史图片和最近截图 |
+| 管理贴图 | 滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭当前贴图，<kbd>Ctrl</kbd> + <kbd>&#96;</kbd> 关闭全部 |
 | 减少重复操作 | 运行 `babry --daemon`，左击托盘图标直接截图，右击打开菜单。[登录时自动启动](docs/guide.md#常驻后台加速唤起) |
 
 <details>
@@ -93,7 +95,7 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
 | **Tesseract** | 使用 CPU，含简体中文与英文数据，下载约 12 MB |
 | **自定义** | 接入本地命令或 Unix Socket，可配置自己的启动、停止与状态查询命令 |
 
-在「常规设置」或「OCR 识别」中切换 **OCR 随 Babry 启动**，点击「保存更改」后，下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「杀死」或「启动」可立即管理当前进程。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
+在「OCR 识别」中切换 **OCR 随 Babry 启动**，点击「保存更改」后，下次启动生效。默认开启，也可在 `[ocr]` 下设置 `autostart = false`。在「OCR 后台」点「杀死」或「启动」可立即管理当前进程。默认超时为 **3 秒**，首次加载大型模型时，等到显示「运行中」再试。[后台设置说明](docs/guide.md#ocr-后台)
 
 模型按需下载，识别在本机执行。Paddle 预设支持按设备检测 CUDA、ROCm 和 XPU，加速不可用时尝试回退 CPU。[安装条件、设备选择与后台配置](gui/README.md#ocr-引擎)
 
@@ -107,12 +109,14 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
     <td width="50%"><img src="docs/images/workbench/home-dark.png" alt="深色截图工作台"></td>
   </tr>
   <tr>
-    <td><img src="docs/images/workbench/tools-light.png" alt="画笔粗细、范围与实时预览"></td>
-    <td><img src="docs/images/workbench/ocr-dark.png" alt="Tesseract 正在运行，设置页显示后台控制和三个本地引擎"></td>
+    <td><img src="docs/images/workbench/capture.png" alt="截图与贴图设置，包含选区遮罩、保存位置、贴图顺序和文字行数"></td>
+    <td><img src="docs/images/workbench/shortcuts-dark.png" alt="深色快捷键设置，分别列出全局和编辑器快捷键"></td>
   </tr>
 </table>
 
-常规设置和标注参数点击「保存更改」后写入 [config.toml](docs/config.example.toml)。OCR 安装和删除会立即操作磁盘。删除内置引擎会清理对应的模型、运行库和缓存。
+运行 `babry --settings` 打开设置。默认悬停时只显示选框和尺寸，拖动、微调或确认后才压暗周围。可在「截图与贴图」切换此效果、调整保存位置，或把文字贴图的预览上限从默认 8 行改为 3 行或 16 行。原文保留在剪贴板中。
+
+点击「保存更改」将偏好写入 [config.toml](docs/config.example.toml)。OCR 安装和删除会立即操作磁盘。删除内置引擎会清理对应的模型、运行库和缓存。
 
 ## 命令与快捷键
 
@@ -122,12 +126,16 @@ babry --screen              # 全屏截图并编辑
 babry --nudge shrink down 20 # 从当前选区或长图底部裁掉 20 像素
 babry --edit image.png      # 标注已有图片
 babry --pin-clipboard       # 把剪贴板里的图片或文字贴到桌面
-babry --settings            # 管理主题、保存位置、工具与 OCR
+babry --pin-next            # 贴出当前选区、剪贴板内容或下一张历史图片
+babry --close-pins          # 关闭当前会话的所有贴图
+babry --settings            # 管理外观、截图、贴图、快捷键、标注和 OCR
 babry --list-outputs        # 列出显示器
 babry --output DP-1 --screen
 ```
 
-使用 niri 时，可把下面三行快捷键放进已有的 `binds` 块。
+在 niri 中，打开「快捷键」并点击「应用到 niri」，也可运行 `babry --sync-shortcuts` 启用两组全局贴图快捷键。全局键优先于应用内快捷键。若要保留浏览器的 `Ctrl+1`，请先在设置中改键。其他桌面可[手动绑定命令](docs/guide.md#合成器快捷键配置)。
+
+以下是可以额外添加到 niri `binds` 块的截图和单次贴图快捷键。
 
 ```kdl
 Mod+Shift+S { spawn "babry"; }

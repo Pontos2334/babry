@@ -475,7 +475,7 @@ fn resolve_niri_layout() -> NiriLayoutConfig {
     layout
 }
 
-fn niri_config_path() -> Option<PathBuf> {
+pub(crate) fn niri_config_path() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("NIRI_CONFIG").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(explicit));
     }
@@ -520,7 +520,7 @@ enum KdlToken {
     Word(String),
     Str(String),
     Slashdash,
-    LBrace,
+    LBrace(usize),
     RBrace,
     Sep,
 }
@@ -541,7 +541,7 @@ fn tokenize_kdl(input: &str) -> Vec<KdlToken> {
                 i += 1;
             }
             b'{' => {
-                tokens.push(KdlToken::LBrace);
+                tokens.push(KdlToken::LBrace(i));
                 i += 1;
             }
             b'}' => {
@@ -680,6 +680,7 @@ fn scan_kdl_word(input: &str, mut i: usize) -> usize {
 
 #[derive(Debug)]
 struct KdlNode {
+    brace: Option<usize>,
     name: String,
     args: Vec<String>,
     children: Vec<KdlNode>,
@@ -709,7 +710,7 @@ fn parse_kdl_nodes(tokens: &[KdlToken], pos: &mut usize, stop_on_rbrace: bool) -
                 }
                 let _ = parse_single_kdl_node(tokens, pos);
             }
-            KdlToken::LBrace => {
+            KdlToken::LBrace(_) => {
                 *pos += 1;
                 let _ = parse_kdl_nodes(tokens, pos, true);
             }
@@ -733,6 +734,7 @@ fn parse_single_kdl_node(tokens: &[KdlToken], pos: &mut usize) -> Option<KdlNode
     };
     let mut args = Vec::new();
     let mut children = Vec::new();
+    let mut brace = None;
     while *pos < tokens.len() {
         match &tokens[*pos] {
             KdlToken::Sep => {
@@ -740,7 +742,8 @@ fn parse_single_kdl_node(tokens: &[KdlToken], pos: &mut usize) -> Option<KdlNode
                 break;
             }
             KdlToken::RBrace => break,
-            KdlToken::LBrace => {
+            KdlToken::LBrace(offset) => {
+                brace = Some(*offset);
                 *pos += 1;
                 children = parse_kdl_nodes(tokens, pos, true);
                 break;
@@ -748,7 +751,7 @@ fn parse_single_kdl_node(tokens: &[KdlToken], pos: &mut usize) -> Option<KdlNode
             KdlToken::Slashdash => {
                 *pos += 1;
                 match tokens.get(*pos) {
-                    Some(KdlToken::LBrace) => {
+                    Some(KdlToken::LBrace(_)) => {
                         *pos += 1;
                         let _ = parse_kdl_nodes(tokens, pos, true);
                     }
@@ -765,10 +768,20 @@ fn parse_single_kdl_node(tokens: &[KdlToken], pos: &mut usize) -> Option<KdlNode
         }
     }
     Some(KdlNode {
+        brace,
         name,
         args,
         children,
     })
+}
+
+/// 只匹配顶层全局绑定，跳过 recent-windows 的局部 binds、注释和禁用节点。
+pub(crate) fn niri_binds_braces(source: &str) -> Vec<usize> {
+    parse_kdl_nodes(&tokenize_kdl(source), &mut 0, false)
+        .into_iter()
+        .filter(|node| node.name == "binds")
+        .filter_map(|node| node.brace)
+        .collect()
 }
 
 fn parse_kdl_f64(value: &str) -> Option<f64> {

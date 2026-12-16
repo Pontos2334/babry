@@ -407,6 +407,7 @@ pub struct Scene {
 
 pub struct SceneInput<'a> {
     pub selection: RectPx,
+    pub show_mask: bool,
     pub label: Option<(String, bool)>,
     pub ui: &'a EditorUi,
     pub marks: &'a [Mark],
@@ -743,6 +744,7 @@ impl Scene {
     ) -> Result<(bool, bool, Option<String>), String> {
         let SceneInput {
             selection,
+            show_mask,
             label,
             ui,
             marks,
@@ -756,15 +758,21 @@ impl Scene {
         self.tiles.preview = preview;
         self.preview_cache.prepare(history_epoch);
         let s = native_ui::logical_selection(selection, self.physical, self.logical);
+        // 磨砂面板按选区外暗化采样，悬停时整个底图都保持原亮度。
+        let unmasked = if show_mask {
+            selection
+        } else {
+            RectPx::new(0, 0, self.physical.0, self.physical.1)
+        };
         let backdrop = Backdrop::Shm {
             source,
-            selection,
+            selection: unmasked,
             physical: self.physical,
             logical: self.logical,
         };
         let active = label.as_ref().is_some_and(|(_, snap)| *snap);
         let ease = self.snap_motion.update(selection, active, Instant::now());
-        let mut changed = self.place_selection(s, (3. * ease).round() as i32, &ui.hud);
+        let mut changed = self.place_selection(s, show_mask, (3. * ease).round() as i32, &ui.hud);
         let mut complete = true;
         let scale = self.scale;
         let shadow_margin = ui.hud.shadow_margin();
@@ -773,7 +781,7 @@ impl Scene {
         if let Some((text, snapped)) = label {
             let b = native_ui::selection_label_box(s, &text, fonts, ui, self.logical);
             let rect = self.panel_rect(b, shadow_margin);
-            let key = (text.clone(), snapped, ui.dark, rect, selection);
+            let key = (text.clone(), snapped, ui.dark, rect, unmasked);
             if self.label_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -929,7 +937,7 @@ impl Scene {
         if let Some((message, kind)) = ui.active_banner() {
             let b = ui.hud.banner_box(self.logical, message, fonts, self.grid());
             let rect = self.panel_rect(b, shadow_margin);
-            let key = (message.to_string(), kind, ui.dark, rect, selection);
+            let key = (message.to_string(), kind, ui.dark, rect, unmasked);
             if self.error_key.as_ref() != Some(&key) {
                 let size = self.physical_size(rect);
                 let transform = native_ui::plane_transform((rect.0 as f32, rect.1 as f32), scale);
@@ -994,7 +1002,13 @@ impl Scene {
         self.snap_motion.started.is_some()
     }
 
-    fn place_selection(&mut self, s: BoxF, pulse: i32, hud: &babry::hud::LoadedHud) -> bool {
+    fn place_selection(
+        &mut self,
+        s: BoxF,
+        show_mask: bool,
+        pulse: i32,
+        hud: &babry::hud::LoadedHud,
+    ) -> bool {
         let (lw, lh) = (self.logical.0 as i32, self.logical.1 as i32);
         let l = (s.x.floor() as i32).clamp(0, lw);
         let t = (s.y.floor() as i32).clamp(0, lh);
@@ -1014,7 +1028,11 @@ impl Scene {
         ];
         let mut changed = false;
         for (plane, rect) in self.masks.iter_mut().zip(masks) {
-            changed |= plane.show_solid(&self.mask_buffer, rect);
+            changed |= if show_mask {
+                plane.show_solid(&self.mask_buffer, rect)
+            } else {
+                plane.hide()
+            };
         }
         for (plane, rect) in self.borders.iter_mut().zip(borders) {
             changed |= plane.show_solid(&self.border_buffer, rect);

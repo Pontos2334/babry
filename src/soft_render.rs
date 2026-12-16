@@ -380,20 +380,22 @@ pub fn render_buffer(
         let t = (s.y * scale).round().clamp(0.0, h);
         let r = ((s.x + s.width) * scale).round().clamp(l, w);
         let b = ((s.y + s.height) * scale).round().clamp(t, h);
-        for rect in [
-            (0.0, 0.0, w, t),
-            (0.0, b, w, h - b),
-            (0.0, t, l, b - t),
-            (r, t, w - r, b - t),
-        ] {
-            for dirty in &damage {
-                // 缓冲区其余部分已经带有遮罩，不能再叠加一次。
-                let x = rect.0.max(dirty.x as f32);
-                let y = rect.1.max(dirty.y as f32);
-                let right = (rect.0 + rect.2).min(dirty.right() as f32);
-                let bottom = (rect.1 + rect.3).min(dirty.bottom() as f32);
-                if right > x && bottom > y {
-                    fill(&mut target, (x, y, right - x, bottom - y), MASK);
+        if core.show_selection_mask() {
+            for rect in [
+                (0.0, 0.0, w, t),
+                (0.0, b, w, h - b),
+                (0.0, t, l, b - t),
+                (r, t, w - r, b - t),
+            ] {
+                for dirty in &damage {
+                    // 缓冲区其余部分已经带有遮罩，不能再叠加一次。
+                    let x = rect.0.max(dirty.x as f32);
+                    let y = rect.1.max(dirty.y as f32);
+                    let right = (rect.0 + rect.2).min(dirty.right() as f32);
+                    let bottom = (rect.1 + rect.3).min(dirty.bottom() as f32);
+                    if right > x && bottom > y {
+                        fill(&mut target, (x, y, right - x, bottom - y), MASK);
+                    }
                 }
             }
         }

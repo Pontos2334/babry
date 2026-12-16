@@ -9,8 +9,7 @@ use babry::{
     config,
     core::RectPx,
     editor_core::{Core, CoreInit, Cursor, LongshotRequest, PointerDrag},
-    marks,
-    native_ui,
+    marks, native_ui,
     shm_image::ShmImage,
     smart_select,
     soft_render::{self, SoftCache},
@@ -525,6 +524,8 @@ impl Editor {
     }
 
     fn modifiers(&mut self, state: u16) {
+        self.core.alt = state & u16::from(xproto::KeyButMask::MOD1) != 0;
+        self.core.logo = state & u16::from(xproto::KeyButMask::MOD4) != 0;
         self.core.ctrl = state & u16::from(xproto::KeyButMask::CONTROL) != 0;
         self.core.shift = state & u16::from(xproto::KeyButMask::SHIFT) != 0;
     }

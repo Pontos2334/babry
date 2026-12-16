@@ -15,7 +15,7 @@ use tiny_skia::{
 
 static PIN_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const MAX_CARD_CHARS: usize = 16_000;
+const MAX_CARD_CHARS: usize = 16 * 30;
 
 /// 准备好的贴图文件路径与清理标记；临时生成文件在贴图退出时自动删除。
 pub struct PreparedPin {
@@ -90,32 +90,27 @@ pub fn prepare_clipboard_pin(
     logical_screen: (u32, u32),
     scale: f32,
 ) -> Result<PreparedPin, String> {
+    let limit = crate::config::EditorSettings::load(false)?.0.text_lines;
+    prepare_with_limit(logical_screen, scale, limit)
+}
+
+pub(crate) fn prepare_with_limit(
+    logical_screen: (u32, u32),
+    scale: f32,
+    lines: usize,
+) -> Result<PreparedPin, String> {
     let backend = ClipboardReader::detect();
     let types = backend.list_types()?;
     if types.is_empty() {
         return Err("剪贴板为空，没有可贴图的内容".into());
     }
 
-    if let Some(png_bytes) = pick_and_read_exact(&backend, &types, &["image/png"])? {
-        return prepare_png(&png_bytes);
-    }
-
-    if let Some(uri_bytes) = pick_and_read_exact(&backend, &types, &["text/uri-list"])? {
-        let uri_text = String::from_utf8_lossy(&uri_bytes);
-        if let Some(prepared) = try_pin_from_uri_list(&uri_text)? {
-            return Ok(prepared);
-        }
-    }
-
-    if let Some(mime) = types.iter().find(|t| t.starts_with("image/"))
-        && let Some(raw) = backend.read_type(mime)?
-    {
-        let png_bytes = convert_image_bytes_to_png(&raw)?;
-        return prepare_png(&png_bytes);
+    if let Some(pin) = read_image(&backend, &types)? {
+        return Ok(pin);
     }
 
     if let Some(text) = read_plain_text(&backend, &types)? {
-        let png_bytes = render_text_card_png(&text, logical_screen, scale)?;
+        let png_bytes = render_card(&text, logical_screen, scale, lines)?;
         return prepare_png(&png_bytes);
     }
 
@@ -123,12 +118,42 @@ pub fn prepare_clipboard_pin(
         let raw_html = String::from_utf8_lossy(&html_bytes);
         let text = html_to_plain_text(&raw_html);
         if !text.trim().is_empty() {
-            let png_bytes = render_text_card_png(&text, logical_screen, scale)?;
+            let png_bytes = render_card(&text, logical_screen, scale, lines)?;
             return prepare_png(&png_bytes);
         }
     }
 
     Err("剪贴板中没有可贴图的图片或文本".into())
+}
+
+pub(crate) fn prepare_image(bytes: &[u8]) -> Result<PreparedPin, String> {
+    if bytes.starts_with(PNG_MAGIC) {
+        prepare_png(bytes)
+    } else {
+        prepare_png(&convert_image_bytes_to_png(bytes)?)
+    }
+}
+
+fn read_image(backend: &ClipboardReader, types: &[String]) -> Result<Option<PreparedPin>, String> {
+    if let Some(png_bytes) = pick_and_read_exact(backend, types, &["image/png"])? {
+        return prepare_png(&png_bytes).map(Some);
+    }
+
+    if let Some(uri_bytes) = pick_and_read_exact(backend, types, &["text/uri-list"])? {
+        let uri_text = String::from_utf8_lossy(&uri_bytes);
+        if let Some(prepared) = try_pin_from_uri_list(&uri_text)? {
+            return Ok(Some(prepared));
+        }
+    }
+
+    if let Some(mime) = types.iter().find(|t| t.starts_with("image/"))
+        && let Some(raw) = backend.read_type(mime)?
+    {
+        let png_bytes = convert_image_bytes_to_png(&raw)?;
+        return prepare_png(&png_bytes).map(Some);
+    }
+
+    Ok(None)
 }
 
 enum ClipboardReader {
@@ -177,15 +202,36 @@ impl ClipboardReader {
         match self {
             Self::X11 => x11::read_clipboard_bytes(mime),
             Self::Wayland => {
-                let output = Command::new("wl-paste")
+                let mut command = Command::new("wl-paste");
+                command
                     .args(["--no-newline", "--type", mime])
                     .stdin(Stdio::null())
+                    .stderr(Stdio::null());
+                // 文字只生成预览，避免复制大段日志时为整个剪贴板内容分配内存。
+                if mime.to_ascii_lowercase().starts_with("text/plain")
+                    || mime.starts_with("text/html")
+                    || matches!(mime, "UTF8_STRING" | "TEXT" | "STRING")
+                {
+                    const LIMIT: u64 = 64 * 1024;
+                    let mut child = command
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    let mut bytes = Vec::new();
+                    let read = child
+                        .stdout
+                        .take()
+                        .unwrap()
+                        .take(LIMIT)
+                        .read_to_end(&mut bytes);
+                    let status = child.wait().map_err(|e| e.to_string())?;
+                    let len = read.map_err(|e| e.to_string())?;
+                    return Ok((status.success() || len == LIMIT as usize).then_some(bytes));
+                }
+                let output = command
                     .output()
                     .map_err(|error| format!("无法启动 wl-paste: {error}"))?;
-                if !output.status.success() {
-                    return Ok(None);
-                }
-                Ok(Some(output.stdout))
+                Ok(output.status.success().then_some(output.stdout))
             }
         }
     }
@@ -212,10 +258,10 @@ fn pick_and_read_prefix(
     available: &[String],
     prefix: &str,
 ) -> Result<Option<Vec<u8>>, String> {
-    if let Some(found) = available
-        .iter()
-        .find(|t| t.len() >= prefix.len() && t[..prefix.len()].eq_ignore_ascii_case(prefix))
-    {
+    if let Some(found) = available.iter().find(|t| {
+        t.get(..prefix.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+    }) {
         return reader.read_type(found);
     }
     Ok(None)
@@ -460,20 +506,34 @@ pub fn render_text_card_png(
     logical_screen: (u32, u32),
     scale: f32,
 ) -> Result<Vec<u8>, String> {
+    render_card(raw_text, logical_screen, scale, 8)
+}
+
+fn render_card(
+    raw_text: &str,
+    logical_screen: (u32, u32),
+    scale: f32,
+    lines: usize,
+) -> Result<Vec<u8>, String> {
     let scale = scale.clamp(1.0, 4.0);
-    let normalized = normalize_card_text(raw_text);
+    let normalized = normalize_card_text(raw_text, lines * 30);
     if normalized.is_empty() {
         return Err("剪贴板文本为空，无法生成贴图".into());
     }
 
     let mut fonts = Fonts::from_system_config();
-    let max_text_logical = (logical_screen.0.max(400) as f32 * 0.68).clamp(280.0, 920.0);
+    let max_text_logical = (logical_screen.0.max(400) as f32 * 0.55).clamp(240.0, 510.0);
     let max_h_logical = (logical_screen.1.max(300) as f32 * 0.82).clamp(240.0, 1600.0);
     let font_size = 15.0 * scale;
     let pad_x = 18.0 * scale;
     let pad_y = 14.0 * scale;
     let wrap_px = max_text_logical * scale;
 
+    let line_h = fonts.measure("A", font_size, wrap_px).1;
+    let available = (line_h * lines as f32).min(max_h_logical * scale - pad_y * 2.);
+    let normalized = fit_preview(normalized, |text| {
+        fonts.measure(text, font_size, wrap_px).1 <= available + 0.1
+    });
     let (measured_w, measured_h, _, _) = fonts.measure(&normalized, font_size, wrap_px);
     let card_w = (measured_w.max(font_size * 2.0) + pad_x * 2.0)
         .ceil()
@@ -569,13 +629,24 @@ pub fn render_text_card_png(
     Ok(out)
 }
 
-fn normalize_card_text(raw: &str) -> String {
+// 按实际换行后的高度截断，并给最后一行的省略号预留宽度。
+fn fit_preview(text: String, mut fits: impl FnMut(&str) -> bool) -> String {
+    if fits(&text) {
+        return text;
+    }
+    let ends: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+    let preview = |end: usize| format!("{}…", text[..end].trim_end());
+    let count = ends.partition_point(|&end| fits(&preview(end)));
+    preview(ends[count.saturating_sub(1)])
+}
+
+fn normalize_card_text(raw: &str, limit: usize) -> String {
     let mut out = String::with_capacity(raw.len().min(MAX_CARD_CHARS));
     let mut count = 0usize;
-    let mut chars = raw.chars().peekable();
+    let mut chars = raw.trim_matches(['\r', '\n']).chars().peekable();
     while let Some(ch) = chars.next() {
-        if count >= MAX_CARD_CHARS {
-            out.push_str("\n…（内容过长已截断）");
+        if count >= limit {
+            out.push('…');
             break;
         }
         match ch {
@@ -626,6 +697,19 @@ mod tests {
         let html = "<html><head><style>body{color:red}</style></head><body><p>Hello &amp; <b>Rust</b></p><p>Line &lt;2&gt; &#65;&#x42;</p></body></html>";
         let plain = html_to_plain_text(html);
         assert_eq!(plain.trim(), "Hello & Rust\nLine <2> AB");
+    }
+
+    #[test]
+    fn text_preview_is_bounded_and_preserves_short_input() {
+        assert_eq!(normalize_card_text("文字\r\nBabry", 240), "文字\nBabry");
+        assert_eq!(normalize_card_text("中文测试", 2), "中文…");
+        let long = "测试内容\n".repeat(1000);
+        let text = fit_preview(normalize_card_text(&long, 240), |s| s.lines().count() <= 8);
+        assert_eq!(text.lines().count(), 8);
+        assert!(text.ends_with("内容…"));
+        let png = render_card(&"图片".repeat(500), (800, 600), 1.25, 3).unwrap();
+        let image = ShmImage::read_png_bytes(&png).unwrap();
+        assert!(image.height() <= 106);
     }
 
     #[test]

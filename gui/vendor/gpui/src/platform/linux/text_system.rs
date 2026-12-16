@@ -1,8 +1,7 @@
 use crate::{
-    Bounds, DevicePixels, Font, FontFallbacks, FontFeatures, FontId, FontMetrics, FontRun,
-    FontStyle, FontWeight, GlyphId, LineLayout, Pixels, PlatformTextSystem, Point,
-    RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun,
-    SharedString, Size, point, size,
+    Bounds, DevicePixels, Font, FontFeatures, FontId, FontMetrics, FontRun, FontStyle, FontWeight,
+    GlyphId, LineLayout, Pixels, PlatformTextSystem, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, Size, point, size,
 };
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
@@ -17,31 +16,9 @@ use pathfinder_geometry::{
     rect::{RectF, RectI},
     vector::{Vector2F, Vector2I},
 };
-use smallvec::SmallVec;
 use std::{borrow::Cow, sync::Arc};
 
 pub(crate) struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct FontKey {
-    family: SharedString,
-    features: FontFeatures,
-    fallbacks: Option<FontFallbacks>,
-}
-
-impl FontKey {
-    fn new(
-        family: SharedString,
-        features: FontFeatures,
-        fallbacks: Option<FontFallbacks>,
-    ) -> Self {
-        Self {
-            family,
-            features,
-            fallbacks,
-        }
-    }
-}
 
 struct CosmicTextSystemState {
     swash_cache: SwashCache,
@@ -49,9 +26,8 @@ struct CosmicTextSystemState {
     scratch: ShapeBuffer,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
     loaded_fonts: Vec<LoadedFont>,
-    /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
-    /// for every font face in a family.
-    font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+    // Resolve style and weight from fontdb metadata before mapping any font files.
+    font_ids: HashMap<Font, FontId>,
 }
 
 struct LoadedFont {
@@ -71,7 +47,7 @@ impl CosmicTextSystem {
             swash_cache: SwashCache::new(),
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
-            font_ids_by_family_cache: HashMap::default(),
+            font_ids: HashMap::default(),
         }))
     }
 }
@@ -104,35 +80,12 @@ impl PlatformTextSystem for CosmicTextSystem {
     fn font_id(&self, font: &Font) -> Result<FontId> {
         // todo(linux): Do we need to use CosmicText's Font APIs? Can we consolidate this to use font_kit?
         let mut state = self.0.write();
-        let key = FontKey::new(
-            font.family.clone(),
-            font.features.clone(),
-            font.fallbacks.clone(),
-        );
-        let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
-            font_ids.as_slice()
-        } else {
-            let font_ids =
-                state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
-            state.font_ids_by_family_cache.insert(key.clone(), font_ids);
-            state.font_ids_by_family_cache[&key].as_ref()
-        };
-
-        // todo(linux) ideally we would make fontdb's `find_best_match` pub instead of using font-kit here
-        let candidate_properties = candidates
-            .iter()
-            .map(|font_id| {
-                let database_id = state.loaded_font(*font_id).font.id();
-                let face_info = state.font_system.db().face(database_id).expect("");
-                face_info_into_properties(face_info)
-            })
-            .collect::<SmallVec<[_; 4]>>();
-
-        let ix =
-            font_kit::matching::find_best_match(&candidate_properties, &font_into_properties(font))
-                .context("requested font family contains no font matching the other parameters")?;
-
-        Ok(candidates[ix])
+        if let Some(id) = state.font_ids.get(font) {
+            return Ok(*id);
+        }
+        let id = state.load_face(font)?;
+        state.font_ids.insert(font.clone(), id);
+        Ok(id)
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
@@ -223,28 +176,29 @@ impl CosmicTextSystemState {
     }
 
     #[profiling::function]
-    fn load_family(
-        &mut self,
-        name: &str,
-        features: &FontFeatures,
-        fallbacks: Option<&FontFallbacks>,
-    ) -> Result<SmallVec<[FontId; 4]>> {
-        // TODO: Determine the proper system UI font.
-        let name = crate::text_system::font_name_with_fallbacks(name, "IBM Plex Sans");
-        let fallback_names: Vec<String> = fallbacks
-            .map(|fb| fb.fallback_list().to_vec())
-            .unwrap_or_default();
-
-        let families = self
+    fn load_face(&mut self, request: &Font) -> Result<FontId> {
+        let name = crate::text_system::font_name_with_fallbacks(&request.family, "IBM Plex Sans");
+        let mut candidates = self
             .font_system
             .db()
             .faces()
             .filter(|face| face.families.iter().any(|family| *name == family.0))
-            .map(|face| (face.id, face.post_script_name.clone()))
-            .collect::<SmallVec<[_; 4]>>();
-
-        let mut loaded_font_ids = SmallVec::new();
-        for (font_id, postscript_name) in families {
+            .map(|face| {
+                (
+                    face.id,
+                    face.post_script_name.clone(),
+                    face_info_into_properties(face),
+                )
+            })
+            .collect_vec();
+        loop {
+            let properties = candidates.iter().map(|item| item.2).collect_vec();
+            let ix =
+                font_kit::matching::find_best_match(&properties, &font_into_properties(request))
+                    .context(
+                        "requested font family contains no font matching the other parameters",
+                    )?;
+            let (font_id, postscript_name, _) = candidates.remove(ix);
             let font = self
                 .font_system
                 .get_font(font_id)
@@ -264,16 +218,18 @@ impl CosmicTextSystemState {
             };
 
             let font_id = FontId(self.loaded_fonts.len());
-            loaded_font_ids.push(font_id);
             self.loaded_fonts.push(LoadedFont {
                 font,
-                features: features.try_into()?,
-                fallbacks: fallback_names.clone(),
+                features: (&request.features).try_into()?,
+                fallbacks: request
+                    .fallbacks
+                    .as_ref()
+                    .map(|fb| fb.fallback_list().to_vec())
+                    .unwrap_or_default(),
                 is_known_emoji_font: check_is_known_emoji_font(&postscript_name),
             });
+            return Ok(font_id);
         }
-
-        Ok(loaded_font_ids)
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {

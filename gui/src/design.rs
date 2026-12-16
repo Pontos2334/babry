@@ -1,4 +1,4 @@
-//! Material Design 3 浅蓝 / 粉 / 绿三色和谐主题与共用控件。浅/深色仅切换色板，布局与命中区域保持一致。
+//! 工作台的中性色板、强调色与通用控件。
 use crate::icons::Icon;
 use gpui::{
     App, ClickEvent, Div, FontWeight, SharedString, Stateful, Window, WindowAppearance, div,
@@ -32,49 +32,49 @@ pub struct Theme {
 impl Theme {
     pub const LIGHT: Self = Self {
         dark: false,
-        rail: 0xedf4fc,
-        paper: 0xf7faff,
+        rail: 0xf6f7fa,
+        paper: 0xfdfdfe,
         surface: 0xffffff,
-        ink: 0x1b2432,
-        muted: 0x5a687c,
-        line: 0xd8e4f0,
-        control: 0xe8f0f9,
-        hover: 0xdfeaf7,
-        accent: 0x2b82d9,
-        accent_hover: 0x1f6fc0,
-        tint: 0xcfe7ff,
-        on_tint: 0x0d345c,
+        ink: 0x1c2130,
+        muted: 0x687183,
+        line: 0xe3e6ed,
+        control: 0xf1f3f7,
+        hover: 0xe9ecf3,
+        accent: 0x4a5bdc,
+        accent_hover: 0x384ac5,
+        tint: 0xe7eaff,
+        on_tint: 0x3849be,
         on_accent: 0xffffff,
-        pink: 0xd45b8c,
-        pink_tint: 0xfce0ec,
-        on_pink_tint: 0x6b1d3f,
-        green: 0x279164,
-        green_tint: 0xd4f5e4,
-        on_green_tint: 0x124730,
-        warn: 0xb5486e,
+        pink: 0x7154bc,
+        pink_tint: 0xf1ecfc,
+        on_pink_tint: 0x6a4eb4,
+        green: 0x148064,
+        green_tint: 0xe4f6f0,
+        on_green_tint: 0x16735c,
+        warn: 0xc04151,
     };
     pub const DARK: Self = Self {
         dark: true,
-        rail: 0x181f2a,
-        paper: 0x11161f,
-        surface: 0x1c2432,
-        ink: 0xe6eef9,
-        muted: 0x9ba9bf,
-        line: 0x2d394c,
-        control: 0x253042,
-        hover: 0x2d3b50,
-        accent: 0x8cc8ff,
-        accent_hover: 0xa8d6ff,
-        tint: 0x1e3c5c,
-        on_tint: 0xd2ebff,
-        on_accent: 0x0c243d,
-        pink: 0xf7a8c8,
-        pink_tint: 0x4a2438,
-        on_pink_tint: 0xffd6e7,
-        green: 0x8ce6b8,
-        green_tint: 0x193f31,
-        on_green_tint: 0xc2f7dc,
-        warn: 0xf59bb8,
+        rail: 0x181a21,
+        paper: 0x1e2029,
+        surface: 0x252832,
+        ink: 0xf2f3fb,
+        muted: 0xa1a8ba,
+        line: 0x363a47,
+        control: 0x303442,
+        hover: 0x383e4e,
+        accent: 0x9daaff,
+        accent_hover: 0xb6bfff,
+        tint: 0x303858,
+        on_tint: 0xc1caff,
+        on_accent: 0x161d49,
+        pink: 0xc9b0ff,
+        pink_tint: 0x3c3252,
+        on_pink_tint: 0xdac7ff,
+        green: 0x72dcad,
+        green_tint: 0x1e413b,
+        on_green_tint: 0xa1efd5,
+        warn: 0xff929e,
     };
     pub fn system(a: WindowAppearance) -> Self {
         if matches!(a, WindowAppearance::Dark | WindowAppearance::VibrantDark) {
@@ -95,15 +95,15 @@ pub struct Layout {
 }
 impl Layout {
     pub fn new(width: f32) -> Self {
-        if width < 610. {
+        if width < 665. {
             Self {
-                rail: 122.,
+                rail: 132.,
                 inset: 14.,
             }
         } else {
             Self {
-                rail: 148.,
-                inset: 20.,
+                rail: 174.,
+                inset: ((width - 174. - 640.) / 2.).max(28.),
             }
         }
     }
@@ -122,16 +122,16 @@ pub fn text(s: impl Into<SharedString>, n: f32, color: u32) -> Div {
         .child(s.into())
 }
 pub fn strong(s: impl Into<SharedString>, n: f32, color: u32) -> Div {
-    text(s, n, color).font_weight(FontWeight::SEMIBOLD)
+    text(s, n, color).font_weight(FontWeight::BOLD)
 }
 pub fn caption(s: &'static str, t: Theme) -> Div {
-    strong(s, 12., t.ink)
+    strong(s, 13., t.muted)
 }
 pub fn group(t: Theme) -> Div {
     col()
         .flex_none()
         .w_full()
-        .rounded(px(14.))
+        .rounded(px(12.))
         .border_1()
         .border_color(rgb(t.line))
         .bg(rgb(t.surface))
@@ -139,27 +139,28 @@ pub fn group(t: Theme) -> Div {
 }
 pub fn section(title: &'static str, body: Div, t: Theme) -> Div {
     col()
-        .gap(px(5.))
+        .gap(px(9.))
         .child(caption(title, t).pl(px(2.)))
         .child(body)
 }
 pub fn divider(t: Theme) -> Div {
-    div().flex_none().mx(px(12.)).h(px(1.)).bg(rgb(t.line))
+    div().flex_none().mx(px(16.)).h(px(1.)).bg(rgb(t.line))
 }
 pub fn list_row() -> Div {
     row()
         .flex_none()
-        .min_h(px(42.))
+        .min_h(px(59.))
         .gap(px(10.))
-        .px(px(12.))
-        .py(px(5.))
+        .px(px(16.))
+        .py(px(9.))
 }
 pub fn desc(title: &'static str, help: impl Into<SharedString>, t: Theme) -> Div {
     col()
         .min_w_0()
         .flex_1()
-        .child(strong(title, 13., t.ink))
-        .child(text(help, 11.5, t.muted))
+        .gap(px(3.))
+        .child(strong(title, 14., t.ink))
+        .child(text(help, 12., t.muted))
 }
 pub fn tile_tinted(icon: Icon, bg: u32, fg: u32) -> Div {
     row()
@@ -180,7 +181,7 @@ pub fn card(title: &'static str, body: Div, t: Theme) -> Div {
         .child(body)
 }
 pub fn label(title: &'static str, t: Theme) -> Div {
-    text(title, 13., t.ink).flex_1().min_w_0()
+    text(title, 14., t.ink).flex_1().min_w_0()
 }
 pub fn hot(id: impl Into<SharedString>, t: Theme) -> Stateful<Div> {
     div()
@@ -204,8 +205,8 @@ pub fn button(
         .items_center()
         .justify_center()
         .flex_none()
-        .rounded_full()
-        .h(px(28.))
+        .rounded(px(7.))
+        .h(px(32.))
         .px(px(13.))
         .bg(rgb(if primary { t.accent } else { t.control }))
         .hover(move |s| s.bg(rgb(if primary { t.accent_hover } else { t.hover })))
@@ -224,7 +225,7 @@ pub fn icon_button(
         .justify_center()
         .items_center()
         .size(px(26.))
-        .rounded_full()
+        .rounded(px(6.))
         .hover(move |s| s.bg(rgb(t.hover)))
         .child(icon.draw(14., t.muted))
         .on_click(f)
@@ -234,7 +235,7 @@ pub fn cluster(t: Theme) -> Div {
         .flex_none()
         .bg(rgb(t.control))
         .p(px(2.))
-        .rounded_full()
+        .rounded(px(8.))
         .gap(px(2.))
 }
 pub fn segment(
@@ -248,9 +249,9 @@ pub fn segment(
         .flex()
         .items_center()
         .justify_center()
-        .h(px(22.))
-        .px(px(9.))
-        .rounded_full()
+        .h(px(25.))
+        .px(px(10.))
+        .rounded(px(6.))
         .when(on, |s| s.bg(rgb(t.surface)).shadow_sm())
         .when(!on, |s| s.hover(move |s| s.bg(rgb(t.hover))))
         .child(text(name, 12., if on { t.ink } else { t.muted }).whitespace_nowrap())
@@ -279,14 +280,10 @@ pub fn toggle(
                 .bg(rgb(if on {
                     t.accent
                 } else {
-                    t.hue(0x9aa8ba, 0x526176)
+                    t.hue(0xbcc3d1, 0x545968)
                 }))
                 .when(on, |s| s.justify_end())
-                .child(div().size(px(15.)).rounded_full().bg(rgb(if on {
-                    t.on_accent
-                } else {
-                    0xffffff
-                }))),
+                .child(div().size(px(16.)).rounded_full().bg(rgb(0xffffff))),
         )
         .on_click(f)
 }

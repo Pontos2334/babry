@@ -99,7 +99,8 @@ impl Snapshot {
         )?;
         match dest {
             Destination::Save => eprintln!("已保存: {}", path.display()),
-            Destination::Copy => clipboard::copy_png(&path)?,
+            Destination::Copy => clipboard::copy_png(&path)
+                .map_err(|e| format!("已保存至 {}，复制失败：{e}", path.display()))?,
             Destination::Pin => {
                 let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
                 if let Some(output) = output {
@@ -298,6 +299,10 @@ pub struct Core {
     pub text_editing: bool,
     pub preedit: String,
     pub pointer_drag: Option<PointerDrag>,
+    hover_mask: bool,
+    shortcuts: crate::shortcuts::Shortcuts,
+    pub alt: bool,
+    pub logo: bool,
     pub ctrl: bool,
     pub shift: bool,
     pub save_dir: PathBuf,
@@ -387,6 +392,10 @@ impl Core {
             text_editing: false,
             preedit: String::new(),
             pointer_drag: None,
+            hover_mask: init.settings.hover_mask,
+            shortcuts: init.settings.shortcuts,
+            alt: false,
+            logo: false,
             ctrl: false,
             shift: false,
             save_dir: init.save_dir,
@@ -1239,7 +1248,7 @@ impl Core {
         let output = self.output_name.clone();
         let (compression, message) = match dest {
             Destination::Save => (self.compression, "正在保存…"),
-            Destination::Copy => (png::Compression::Fast, "正在复制…"),
+            Destination::Copy => (png::Compression::Fast, "正在保存并复制…"),
             Destination::Pin => (png::Compression::Fast, "正在贴图…"),
         };
         self.export_pending = Some(Job::spawn("babry-export", move || {
@@ -2166,6 +2175,15 @@ impl Core {
         self.dirty = true;
     }
 
+    /// 自动吸附时只移动选框，避免指针经过窗口间隙或大面积父区域时背景忽明忽暗。
+    pub fn show_selection_mask(&self) -> bool {
+        self.hover_mask
+            || self.ui.editing
+            || self.pointer_drag.is_some()
+            || self.nudge_anchor.is_some()
+            || self.export_pending.is_some()
+    }
+
     /// 两种渲染后端使用同一尺寸、窗口类型和滚轮层级。
     pub fn selection_label(&self) -> Option<(String, bool)> {
         if self.canvas
@@ -2257,6 +2275,28 @@ impl Core {
         self.hover = Default::default();
         self.nudge_anchor = Some(self.ui.pointer);
         true
+    }
+
+    pub fn pin_selection(&mut self) -> bool {
+        if !self.can_export_shortcut() {
+            return false;
+        }
+        let result = self.pin();
+        self.report(result);
+        true
+    }
+
+    fn can_export_shortcut(&self) -> bool {
+        !self.exit
+            && !self.capturing
+            && !self.text_editing
+            && self.ui.number_input.is_none()
+            && self.ui.picker.input.is_none()
+            && !self.ui.picker.sampling
+            && self.ui.ocr_result.is_none()
+            && self.ui.menu.is_none()
+            && self.pointer_drag.is_none()
+            && self.job_fd().is_none()
     }
 
     pub fn key(&mut self, key: Keysym, utf8: Option<&str>) {
@@ -2361,6 +2401,19 @@ impl Core {
                 }
             }
             return;
+        }
+        if !self.logo && self.can_export_shortcut() {
+            let pressed =
+                |name: &str| crate::shortcuts::matches_key(name, key, ctrl, self.alt, shift);
+            if pressed(&self.shortcuts.copy_save) {
+                let result = self.copy();
+                self.report(result);
+                return;
+            }
+            if pressed(&self.shortcuts.pin) {
+                self.pin_selection();
+                return;
+            }
         }
         match key {
             Keysym::Escape => {
@@ -2629,6 +2682,58 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_does_not_export_while_typing_or_dragging() {
+        let (mut core, _, _) = setup();
+        core.ui.editing = true;
+        core.begin_text(20., 30.);
+        core.key(Keysym::space, Some(" "));
+        assert_eq!(core.pending.as_ref().unwrap().text, " ");
+        assert!(core.job_fd().is_none());
+        core.key(Keysym::Escape, None);
+        core.ui.editing = false;
+        core.handle_press((50., 50.));
+        core.pointer_motion((80., 80.));
+        core.key(Keysym::space, Some(" "));
+        assert!(core.job_fd().is_none());
+    }
+
+    #[test]
+    fn hover_across_window_gap_keeps_background_brightness_until_confirmed() {
+        use crate::soft_render::{SoftCache, render};
+
+        let (mut core, tx, _signal) = setup();
+        Arc::get_mut(&mut core.source)
+            .unwrap()
+            .bytes_mut()
+            .fill(255);
+        let mut candidates = windows();
+        candidates[0].rect.width = 480;
+        let left = candidates[0].rect;
+        tx.send(candidates).unwrap();
+        core.poll_candidates();
+        let mut frame = vec![0; 1000 * 600 * 4];
+        let mut cache = SoftCache::default();
+        let mut brightness = |core: &mut Core| {
+            render(&mut frame, core.physical, core, (&[], 0), None, &mut cache).unwrap();
+            // 分别取左右窗口中央的像素，避开边框、尺寸标签和工具栏。
+            [200, 800].map(|x| frame[(300 * 1000 + x) * 4])
+        };
+        let full = core.bounds();
+        for (x, expected) in [(100., left), (392., full), (560., RIGHT)] {
+            core.pointer_motion((x, 240.));
+            assert_eq!(core.selection, expected);
+            assert_eq!(brightness(&mut core), [255, 255]);
+        }
+        core.hover_mask = true;
+        assert_eq!(brightness(&mut core), [102, 255]);
+        core.hover_mask = false;
+        core.handle_press((560., 240.));
+        core.handle_release((560., 240.));
+        assert_eq!(core.selection, RIGHT);
+        assert_eq!(brightness(&mut core), [102, 255]);
+    }
+
+    #[test]
     fn live_handles_pin_rows_without_changing_the_capture_region() {
         let (mut core, _, _) = setup();
         core.ui.editing = true;
@@ -2802,8 +2907,10 @@ mod tests {
             }
             let (text, snap) = core.selection_label().unwrap();
             assert!(snap && text.ends_with(expected), "{text} != {expected}");
+            assert!(!core.show_selection_mask());
         }
         core.key(Keysym::Return, None);
+        assert!(core.show_selection_mask());
         assert!(core.selection_label().is_none());
     }
 
@@ -2819,6 +2926,7 @@ mod tests {
         core.poll_candidates();
         core.pointer_motion((101., 101.));
         assert_eq!(core.selection, RectPx::new(31, 40, 120, 60));
+        assert!(core.show_selection_mask());
         assert_eq!(
             core.selection_label(),
             Some(("120 × 60".to_string(), false))
@@ -2984,6 +3092,7 @@ mod tests {
         core.pointer_motion((640., 320.));
         tx.send(windows()).unwrap();
         core.poll_candidates();
+        assert!(core.show_selection_mask());
         assert_eq!(core.selection, RectPx::new(700, 300, 100, 100));
     }
 

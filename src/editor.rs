@@ -338,7 +338,10 @@ impl NativeEditor {
             screencopy::dispatch(&mut queue, &mut editor, deadline, wake, control)
                 .map_err(|error| format!("Wayland 事件循环失败: {error}"))?;
             if let Some(inbox) = &editor.adjustment {
-                inbox.drain(|n| editor.core.nudge(n));
+                inbox.drain(|action| match action {
+                    babry::nudge::Action::Adjust(n) => editor.core.nudge(n),
+                    babry::nudge::Action::Pin => editor.core.pin_selection(),
+                });
             }
             editor.poll_longshot(&qh);
             editor.draw(&qh)?;
@@ -391,6 +394,7 @@ impl NativeEditor {
         let result = scene.update(
             SceneInput {
                 selection: core.selection,
+                show_mask: core.show_selection_mask(),
                 label: core.selection_label(),
                 ui: &core.ui,
                 marks: &core.marks,
@@ -939,6 +943,8 @@ impl NativeEditor {
     }
 
     fn sync_modifiers(&mut self) {
+        self.core.alt = self.modifiers.alt;
+        self.core.logo = self.modifiers.logo;
         self.core.ctrl = self.modifiers.ctrl || self.held.0;
         self.core.shift = self.modifiers.shift || self.held.1;
     }

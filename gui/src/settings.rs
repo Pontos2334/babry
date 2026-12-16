@@ -1,6 +1,6 @@
 //! 只写 UI 实际改动的键。用编辑型 TOML 保留注释、未知配置及图形工具的继承规则。
-pub use babry::config::{Appearance, FontConfig, OcrMirrors};
 use babry::config::{self, NiriConfig, OcrAfterCopy, ToolSizeConfig, ToolsConfig};
+pub use babry::config::{Appearance, FontConfig, OcrMirrors};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -94,6 +94,10 @@ fn read_font(doc: &DocumentMut) -> Result<FontConfig, String> {
 
 #[derive(Clone, PartialEq)]
 pub struct Values {
+    pub hover_mask: bool,
+    pub pin_history: bool,
+    pub text_lines: usize,
+    pub shortcuts: babry::shortcuts::Shortcuts,
     pub appearance: Appearance,
     pub theme: String,
     pub font: FontConfig,
@@ -141,8 +145,14 @@ impl Settings {
             .unwrap_or("")
             .parse::<DocumentMut>()
             .map_err(|e| e.to_string())?;
-        let (niri, tools, ocr) = config::validate_file(&path)?;
+        let (editor, niri) = config::validate_settings(&path)?;
+        let tools = editor.tools;
+        let ocr = editor.ocr;
         let original = Values {
+            hover_mask: editor.hover_mask,
+            pin_history: editor.pin_history,
+            text_lines: editor.text_lines,
+            shortcuts: editor.shortcuts,
             appearance: read_appearance(&doc)?,
             theme: read_theme(&doc)?,
             font: read_font(&doc)?,
@@ -209,6 +219,38 @@ impl Settings {
             .map_err(|e| e.to_string())?;
         let a = &self.original;
         let b = &self.draft;
+        if b.hover_mask != a.hover_mask {
+            set(
+                &mut doc,
+                &["capture"],
+                "hover_mask",
+                Value::from(b.hover_mask),
+            )?;
+        }
+        if b.text_lines != a.text_lines {
+            set(
+                &mut doc,
+                &["pin"],
+                "text_lines",
+                Value::from(b.text_lines as i64),
+            )?;
+        }
+        if b.pin_history != a.pin_history {
+            set(&mut doc, &["pin"], "history", Value::from(b.pin_history))?;
+        }
+        for (name, old, new) in [
+            ("pin", &a.shortcuts.pin, &b.shortcuts.pin),
+            (
+                "close_pins",
+                &a.shortcuts.close_pins,
+                &b.shortcuts.close_pins,
+            ),
+            ("copy_save", &a.shortcuts.copy_save, &b.shortcuts.copy_save),
+        ] {
+            if old != new {
+                set(&mut doc, &["shortcuts"], name, Value::from(new.as_str()))?;
+            }
+        }
         if b.appearance != a.appearance {
             set(
                 &mut doc,
@@ -341,8 +383,19 @@ impl Settings {
         if read(target)? != self.source {
             return Err("配置已被其他程序修改；请重新载入再编辑，未覆盖磁盘内容".into());
         }
-        tmp.persist(target)
-            .map_err(|e| format!("无法保存配置: {}", e.error))?;
+        let save = || {
+            tmp.persist(target)
+                .map(|_| ())
+                .map_err(|e| format!("无法保存配置: {}", e.error))
+        };
+        if (a.shortcuts.pin != b.shortcuts.pin || a.shortcuts.close_pins != b.shortcuts.close_pins)
+            && config::default_config_path().as_deref() == Some(target.as_path())
+            && babry::compositor::Backend::detect() == Ok(babry::compositor::Backend::Niri)
+        {
+            babry::niri_keys::sync(&b.shortcuts, save)?;
+        } else {
+            save()?;
+        }
         self.worker = babry::ocr_worker::Worker::configured(&ocr);
         self.source = Some(text);
         self.original = self.draft.clone();
@@ -389,6 +442,28 @@ pub(crate) fn set(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_options_round_trip_without_changing_unknown_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[capture]\nother = 1 # keep\n").unwrap();
+        let mut settings = Settings::load(path.clone()).unwrap();
+        assert!(!settings.draft.hover_mask && settings.draft.pin_history);
+        settings.draft.hover_mask = true;
+        settings.draft.pin_history = false;
+        settings.draft.text_lines = 3;
+        settings.draft.shortcuts.pin = "Ctrl+2".into();
+        settings.draft.shortcuts.copy_save = "F8".into();
+        settings.draft.shortcuts.close_pins.clear();
+        settings.save().unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("other = 1 # keep")
+        );
+        assert!(Settings::load(path).unwrap().draft == settings.draft);
+    }
+
     #[test]
     fn settings_patch_preserves_advanced_fields_comments_and_inheritance() {
         let dir = tempfile::tempdir().unwrap();

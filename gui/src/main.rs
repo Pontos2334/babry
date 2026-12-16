@@ -34,7 +34,7 @@ fn initial_size(cx: &App) -> gpui::Size<gpui::Pixels> {
     .unwrap_or(1.)
     .max(1.);
     let factor = (1.45 / scale).min(1.);
-    let preferred = size(px((730. * factor).max(520.)), px((486. * factor).max(350.)));
+    let preferred = size(px((854. * factor).max(520.)), px((620. * factor).max(350.)));
     display.map_or(preferred, |screen| preferred.min(&screen))
 }
 

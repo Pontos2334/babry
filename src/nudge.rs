@@ -141,7 +141,27 @@ pub fn send(nudge: Nudge) -> Result<(), String> {
         _ => format!("微调失败，{e}"),
     })
 }
+pub fn pin_active() -> Result<bool, String> {
+    let Ok(path) = endpoint() else {
+        return Ok(false);
+    };
+    match send_packet(&path, b"P") {
+        Ok(()) => Ok(true),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(format!("无法贴出当前选区：{e}")),
+    }
+}
 fn send_to(path: &Path, nudge: Nudge) -> io::Result<()> {
+    send_packet(path, &nudge.packet())
+}
+fn send_packet(path: &Path, packet: &[u8]) -> io::Result<()> {
     let reply = tempfile::Builder::new()
         .prefix("r")
         .tempdir_in(path.parent().unwrap())?;
@@ -150,12 +170,18 @@ fn send_to(path: &Path, nudge: Nudge) -> io::Result<()> {
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;
     socket.connect(path)?;
-    socket.send(&nudge.packet())?;
+    socket.send(packet)?;
     let mut ack = [0; 1];
     match socket.recv(&mut ack)? {
         1 if ack == [1] => Ok(()),
         _ => Err(io::Error::other("当前操作不允许调整选区")),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    Adjust(Nudge),
+    Pin,
 }
 
 pub struct Receiver {
@@ -182,14 +208,17 @@ impl Receiver {
         fs::rename(addr, &path)?;
         Ok(Self { socket, path, ino })
     }
-    pub fn drain(&self, mut apply: impl FnMut(Nudge) -> bool) {
+    pub fn drain(&self, mut apply: impl FnMut(Action) -> bool) {
         // 多读一字节拒绝被截断的长数据报。每轮限量，避免按键长按饿死渲染。
         let mut bytes = [0; 5];
         for _ in 0..32 {
             let Ok((n, peer)) = self.socket.recv_from(&mut bytes) else {
                 break;
             };
-            let ok = Nudge::decode(&bytes[..n]).is_some_and(&mut apply);
+            let ok = match &bytes[..n] {
+                b"P" => apply(Action::Pin),
+                bytes => Nudge::decode(bytes).is_some_and(|n| apply(Action::Adjust(n))),
+            };
             let _ = self.socket.send_to_addr(&[u8::from(ok)], &peer);
         }
     }
@@ -260,7 +289,7 @@ mod tests {
                 let request = scope.spawn(|| send_to(&path, n));
                 while !request.is_finished() {
                     active.drain(|value| {
-                        assert_eq!(value, n);
+                        assert_eq!(value, Action::Adjust(n));
                         accepted
                     });
                     std::thread::sleep(Duration::from_millis(1));

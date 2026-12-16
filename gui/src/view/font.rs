@@ -180,29 +180,17 @@ impl Center {
         self.changed(cx);
     }
 
-    fn font_row(
-        &self,
-        slot: FontSlot,
-        current: Option<&str>,
-        t: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn font_row(&self, slot: FontSlot, current: Option<&str>, t: Theme, cx: &Context<Self>) -> Div {
         let open = self.font.picker == Some(slot);
         let key = slot.key();
-        let (title, icon_bg, icon_fg) = match slot {
-            FontSlot::En => ("英文字体", t.tint, t.on_tint),
-            FontSlot::Zh => ("中文字体", t.pink_tint, t.on_pink_tint),
-        };
+        let title = slot.scope_label();
         list_row()
-            .child(tile_tinted(Icon::Type, icon_bg, icon_fg))
             .child(
                 col()
                     .min_w_0()
                     .flex_1()
-                    .child(strong(title, 13., t.ink))
-                    .child(
-                        text(current.unwrap_or("跟随系统").to_owned(), 11.5, t.muted).truncate(),
-                    ),
+                    .child(strong(title, 14., t.ink))
+                    .child(text(current.unwrap_or("跟随系统").to_owned(), 12., t.muted).truncate()),
             )
             .when(current.is_some(), |r| {
                 r.child(button(
@@ -333,15 +321,22 @@ impl Center {
                             .flex_1()
                             .min_w_0(),
                     )
-                    .when(is_sys, |r| r.child(text("当前", 11., t.on_tint).flex_none()))
+                    .when(is_sys, |r| {
+                        r.child(text("当前", 11., t.on_tint).flex_none())
+                    })
                     .on_click(cx.listener(move |s, _, _, cx| s.set_font_choice(slot, None, cx))),
             );
         }
 
         if self.font.loading && list.is_none() {
-            items_col = items_col.child(text("正在读取系统字体…", 11.5, t.muted).px(px(10.)).py(px(6.)));
+            items_col = items_col.child(
+                text("正在读取系统字体…", 11.5, t.muted)
+                    .px(px(10.))
+                    .py(px(6.)),
+            );
         } else if filtered.is_empty() {
-            items_col = items_col.child(text("没有匹配的字体", 11.5, t.muted).px(px(10.)).py(px(6.)));
+            items_col =
+                items_col.child(text("没有匹配的字体", 11.5, t.muted).px(px(10.)).py(px(6.)));
         } else {
             for (i, item) in filtered.into_iter().enumerate() {
                 let selected = current == Some(item.family.as_str());
@@ -366,7 +361,9 @@ impl Center {
                             .flex_1()
                             .truncate(),
                         )
-                        .when(selected, |r| r.child(text("当前", 11., t.on_tint).flex_none()))
+                        .when(selected, |r| {
+                            r.child(text("当前", 11., t.on_tint).flex_none())
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.set_font_choice(slot, Some(chosen.clone()), cx);
                         })),
@@ -403,17 +400,18 @@ impl Center {
                 g.child(self.font_picker_panel(FontSlot::Zh, p.draft.font.zh.as_deref(), t, cx))
             })
             .child(divider(t))
-            .child(
-                list_row()
-                    .child(label("效果预览", t))
-                    .child(text("复制到剪贴板 (Ctrl+C) · Babry 0123", 12.5, t.muted)),
-            );
+            .child(list_row().child(label("效果预览", t)).child(text(
+                "捕捉灵感  ·  Babry 0123",
+                14.,
+                t.ink,
+            )));
 
         if std::env::var_os("BABRY_FONT").is_some() {
-            body = col()
-                .gap(px(6.))
-                .child(body)
-                .child(text("当前正在使用 BABRY_FONT 环境变量覆盖原生字体。", 11.5, t.warn));
+            body = col().gap(px(6.)).child(body).child(text(
+                "当前正在使用 BABRY_FONT 环境变量覆盖原生字体。",
+                11.5,
+                t.warn,
+            ));
         }
 
         section("字体", body, t)

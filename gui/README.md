@@ -6,16 +6,20 @@
 | --- | --- | --- |
 | 截图 | [工作台](../docs/images/workbench/home.png) | [工作台](../docs/images/workbench/home-dark.png) |
 | 常规设置 | [设置列表](../docs/images/workbench/general.png) | [设置列表](../docs/images/workbench/general-dark.png) |
+| 截图与贴图 | [选区与贴图设置](../docs/images/workbench/capture.png) | [选区与贴图设置](../docs/images/workbench/capture-dark.png) |
+| 快捷键 | [快捷键设置](../docs/images/workbench/shortcuts.png) | [快捷键设置](../docs/images/workbench/shortcuts-dark.png) |
 | 标注工具 | [画笔设置](../docs/images/workbench/tools-light.png) | [标注工具（深色）](../docs/images/workbench/saved-settings.png) |
 
 另见 [浅色 OCR 设置](../docs/images/workbench/ocr.png)、[深色 OCR 设置](../docs/images/workbench/ocr-dark.png)、[原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
 
 ## 使用
 
-1. 在常规设置中更改外观（跟随系统 / 浅色 / 深色）、保存位置或 niri 边框。主题与原生截图编辑工具栏同步生效；OCR 通过外部命令或 Unix Socket 提供，没有后端时不会显示不可用的识别按钮。
-2. 在标注工具页直接点选标签，拖动滑杆，再用左右键微调。实时样张用来比较效果，大笔宽会缩小展示。原生编辑器使用实际配置值。
-3. 点击「保存更改」或 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。未保存时可撤销；退出保护会避免丢失草稿。
-4. 在「截图」页启动区域或全屏截图。工作台会先退出，原生底栏保留拖动把手和独立子菜单；宽屏时快捷色与工具同排，窄屏回到参数行。
+- **常规设置**可切换浅色、深色或跟随系统，并分别选择中英文字体。外观也会应用到截图工具栏。
+- **截图与贴图**可调整悬停遮罩、保存位置和 niri 窗口边框。默认依次贴出剪贴板内容、历史图片和最近截图。文字贴图默认预览 8 行，可改为 3 行或 16 行。[查看贴图顺序与操作](../docs/guide.md#贴图阶段)
+- **快捷键**可修改贴图、关闭所有贴图和复制并保存的按键。点击键帽开始录入，按退格键清除，按 Esc 取消。[启用全局贴图快捷键](../docs/guide.md#截图与贴图快捷键)
+- **标注工具**可点选工具并拖动滑杆，用左右键微调。实时样张会缩小展示较粗的笔迹，编辑器使用实际配置值。
+
+点击「保存更改」或按 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。有未保存的修改时，退出前会提示确认。回到「工作台」启动区域或全屏截图后，工作台会先退出，再打开原生编辑器。
 
 ## OCR 引擎
 
@@ -35,7 +39,7 @@ NVIDIA 使用 CUDA 13 构建，AMD 使用 ROCm 7.2 构建，需要能访问渲�
 
 ### 后台运行
 
-「常规设置」和「OCR 识别」都有 **OCR 随 Babry 启动** 开关。点击「保存更改」后，启动偏好写入 `[ocr]` 下的 `autostart`，默认值为 `true`。旧版配置中只有 `background` 时沿用该值。安装、切换引擎或修改推理设备时保留这项偏好。
+「OCR 识别」页提供 **OCR 随 Babry 启动** 开关。点击「保存更改」后，启动偏好写入 `[ocr]` 下的 `autostart`，默认值为 `true`。旧版配置中只有 `background` 时沿用该值。安装、切换引擎或修改推理设备时保留这项偏好。
 
 - 开启后，Babry 启动时会预加载当前已启用且支持后台管理的引擎。使用 `babry --daemon` 时，每次启动后台只预加载一次。未运行常驻后台时，独立启动工作台、设置、截图或图片编辑器都会检查开关。
 - 关闭后，仍可手动启动引擎。内置引擎可复用已运行的进程，也可按次识别。关闭开关不会隐藏工具栏 OCR 按钮。

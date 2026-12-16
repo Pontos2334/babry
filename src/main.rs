@@ -147,6 +147,11 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
         cli::Command::Pin(path) => native_pin(&path, None),
         cli::Command::PinSurface(path) => native_pin(&path, None),
         cli::Command::PinClipboard => pin_clipboard(None),
+        cli::Command::PinNext => pin_next(None),
+        cli::Command::SyncShortcuts => {
+            babry::niri_keys::sync(&config::EditorSettings::load(false)?.0.shortcuts, || Ok(()))
+        }
+        cli::Command::ClosePins => babry::pins::close_all(),
         cli::Command::Edit(path) => edit_image_session(&path, None, None, false),
         cli::Command::EditTemp(path) => edit_image_session(&path, None, None, true),
         cli::Command::Region => capture_or_forward(false, None, None),
@@ -157,6 +162,7 @@ fn dispatch(command: cli::Command) -> Result<(), String> {
             cli::Command::Pin(path) => native_pin(&path, Some(name)),
             cli::Command::PinSurface(path) => native_pin(&path, Some(name)),
             cli::Command::PinClipboard => pin_clipboard(Some(name)),
+            cli::Command::PinNext => pin_next(Some(name)),
             cli::Command::Edit(path) => edit_image_session(&path, Some(name), None, false),
             cli::Command::EditTemp(path) => edit_image_session(&path, Some(name), None, true),
             _ => Err("--output 组合无效".into()),
@@ -498,12 +504,34 @@ fn native_pin(path: &Path, output: Option<String>) -> Result<(), String> {
 }
 
 fn run_pin(pin: babry::clip_pin::PreparedPin, output: Option<String>) -> Result<(), String> {
+    let control = babry::pins::Control::register(&pin.image);
+    display_pin(pin, output, control)
+}
+
+fn pin_next(output: Option<String>) -> Result<(), String> {
+    if babry::nudge::pin_active()? {
+        return Ok(());
+    }
+    let selected = compositor::select_output(&compositor::outputs()?, output.as_deref())?;
+    let (pin, control) = babry::pins::next((selected.width, selected.height), selected.scale)?;
+    display_pin(pin, Some(selected.name), Some(control))
+}
+
+fn display_pin(
+    pin: babry::clip_pin::PreparedPin,
+    output: Option<String>,
+    control: Option<babry::pins::Control>,
+) -> Result<(), String> {
     let run = if babry::clipboard::x11_session() {
         x11_pin::run_prepared
     } else {
         native_pin::run_prepared
     };
-    run(&pin.path, output, pin.delete_on_exit, pin.image)
+    let result = run(&pin.path, output, pin.delete_on_exit, pin.image, control);
+    if result.is_err() && pin.delete_on_exit {
+        let _ = std::fs::remove_file(&pin.path);
+    }
+    result
 }
 
 fn pin_clipboard(output: Option<String>) -> Result<(), String> {

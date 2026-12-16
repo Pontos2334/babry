@@ -12,6 +12,19 @@ save_dir = "~/Pictures/Babry"
 # 优先级：--save-dir > BABRY_SAVE_DIR > 本配置 > XDG_PICTURES_DIR > ~/Pictures。
 # 后台模式每次由调用端重新读取配置，无需重启后台。
 
+[capture]
+hover_mask = false       # 悬停选区时保留原亮度，改为 true 可提前压暗选区外
+
+[pin]
+history = true           # 当前剪贴板之后，依次贴出 cliphist 图片和已保存的截图
+text_lines = 8           # 文字贴图最多显示 3、8 或 16 行，自动换行也计入
+
+# 设为空字符串可禁用。手动修改全局键后，运行 babry --sync-shortcuts 同步到 niri。
+[shortcuts]
+pin = "Ctrl+1"
+close_pins = "Ctrl+grave"  # Ctrl 加反引号
+copy_save = "Space"        # 仅在截图或标注时生效
+
 # 工作台与截图工具栏外观：跟随系统、浅色或深色。在图形设置中也可以修改。
 [gui]
 appearance = "system"    # system / light / dark；同步应用于工作台与原生截图工具栏及菜单

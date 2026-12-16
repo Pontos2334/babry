@@ -122,9 +122,7 @@ pub fn validate_theme_id(raw: &str) -> Result<String, String> {
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains('\0')
-        || trimmed
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
         return Err("gui.theme 只能使用字母、数字、点、短横线或下划线组成的主题标识符".into());
     }
@@ -639,6 +637,10 @@ fn read_config_table(path: Option<&Path>) -> Result<Option<toml::Table>, String>
 
 /// 一次编辑会话共享同一个配置快照。下次启动时重新读取，不跨请求缓存。
 pub struct EditorSettings {
+    pub hover_mask: bool,
+    pub pin_history: bool,
+    pub text_lines: usize,
+    pub shortcuts: crate::shortcuts::Shortcuts,
     pub tools: ToolsConfig,
     pub ocr: OcrConfig,
     pub appearance: Appearance,
@@ -650,6 +652,10 @@ pub struct EditorSettings {
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
+            hover_mask: false,
+            pin_history: true,
+            text_lines: 8,
+            shortcuts: Default::default(),
             tools: ToolsConfig::default(),
             ocr: OcrConfig::default(),
             appearance: Appearance::default(),
@@ -678,7 +684,44 @@ impl EditorSettings {
         let Some(table) = read_config_table(Some(path))? else {
             return Ok(Default::default());
         };
+        let option = |group: &str, key: &str| -> Result<Option<&toml::Value>, String> {
+            match table.get(group) {
+                None => Ok(None),
+                Some(value) => Ok(value
+                    .as_table()
+                    .ok_or_else(|| format!("[{group}] 必须是配置表"))?
+                    .get(key)),
+            }
+        };
+        let flag = |group: &str, key: &str, default| -> Result<bool, String> {
+            option(group, key)?.map_or(Ok(default), |v| {
+                v.as_bool()
+                    .ok_or_else(|| format!("{group}.{key} 必须为布尔值"))
+            })
+        };
+        let mut shortcuts = crate::shortcuts::Shortcuts::default();
+        for (name, value) in [
+            ("pin", &mut shortcuts.pin),
+            ("close_pins", &mut shortcuts.close_pins),
+            ("copy_save", &mut shortcuts.copy_save),
+        ] {
+            if let Some(v) = option("shortcuts", name)? {
+                *value = v
+                    .as_str()
+                    .ok_or_else(|| format!("shortcuts.{name} 必须是字符串"))?
+                    .to_owned();
+            }
+        }
+        shortcuts.validate()?;
         let settings = Self {
+            hover_mask: flag("capture", "hover_mask", false)?,
+            pin_history: flag("pin", "history", true)?,
+            text_lines: match option("pin", "text_lines")?.map(toml::Value::as_integer) {
+                None => 8,
+                Some(Some(n @ (3 | 8 | 16))) => n as usize,
+                _ => return Err("pin.text_lines 必须是 3、8 或 16".into()),
+            },
+            shortcuts,
             tools: parse_tools_config(path, &table)?,
             ocr: parse_ocr_config(path, &table, home)?,
             appearance: parse_appearance_config(&table)?,
@@ -707,12 +750,16 @@ fn parse_compression(table: &toml::Table) -> Result<png::Compression, String> {
 /// 由设置界面在同目录的临时文件上校验，成功后才原子替换真实配置。
 /// 不应用 CLI 或环境变量中的覆盖，以免遮住配置文件里的错误。
 pub fn validate_file(path: &Path) -> Result<(NiriConfig, ToolsConfig, OcrConfig), String> {
+    let (settings, niri) = validate_settings(path)?;
+    Ok((niri, settings.tools, settings.ocr))
+}
+
+pub fn validate_settings(path: &Path) -> Result<(EditorSettings, NiriConfig), String> {
     let mut paths = SavePaths::from_env()?;
     paths.config = Some(path.to_path_buf());
     paths.env_save_dir = None;
     paths.resolve(None)?;
-    let (settings, niri) = EditorSettings::read(Some(path), paths.home.as_deref(), true)?;
-    Ok((niri, settings.tools, settings.ocr))
+    EditorSettings::read(Some(path), paths.home.as_deref(), true)
 }
 
 fn read_niri_config(path: Option<&Path>) -> Result<NiriConfig, String> {

@@ -137,14 +137,14 @@ fn preview_geometry(image: &ShmImage) -> (f64, f64, f64, f64, f64) {
         RectPx::new(l, t, (r - l + 1) as u32, (b - t + 1) as u32)
     }
     let full = RectPx::new(0, 0, image.width(), image.height());
-    let rail = bounds(image, full, [237, 244, 252]);
-    let page = bounds(image, full, [247, 250, 255]);
-    let selected = bounds(image, rail, [207, 231, 255]);
-    let scale = ((f64::from(selected.height) / 32.) * 12.).round() / 12.;
+    let rail = bounds(image, full, [246, 247, 250]);
+    let page = bounds(image, full, [253, 253, 254]);
+    let selected = bounds(image, rail, [231, 234, 255]);
+    let scale = ((f64::from(selected.height) / 38.) * 12.).round() / 12.;
     assert!((0.9..=4.).contains(&scale));
     let w = f64::from(page.right() - rail.x) / scale;
     assert!(
-        (f64::from(rail.width) / scale - if w < 610. { 121. } else { 147. }).abs() < 2.,
+        (f64::from(rail.width) / scale - if w < 665. { 131. } else { 173. }).abs() < 2.,
         "左栏没有独立占据预期宽度"
     );
     (
@@ -162,7 +162,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     for y in area.y as u32..area.bottom() as u32 {
         let mut run = 0;
         for x in area.x as u32..area.right() as u32 {
-            if image.rgba(x, y)[..3] == [37, 48, 66] {
+            if image.rgba(x, y)[..3] == [48, 52, 66] {
                 run += 1;
                 if run > best.0 {
                     best = (run, x, y);
@@ -175,7 +175,7 @@ fn preview_slider(image: &ShmImage, area: RectPx) -> (u32, u32, u32) {
     assert!(best.0 > area.width / 2, "没有找到深色模式的滑轨");
     let (_, r, y) = best;
     let l = (area.x as u32..r)
-        .find(|&x| image.rgba(x, y)[..3] == [140, 200, 255])
+        .find(|&x| image.rgba(x, y)[..3] == [157, 170, 255])
         .expect("没有找到滑轨起点");
     (l, r, y)
 }
@@ -247,34 +247,38 @@ fn gpui_settings_capture_and_memory() {
         )
     };
     let (w, h) = (origin.3, origin.4);
-    let rail = if w < 610. { 122. } else { 148. };
+    let rail = if w < 665. { 132. } else { 174. };
     let nav = |y| ui(rail / 2., y);
-    let inset = if w < 610. { 14. } else { 20. };
+    let inset = if w < 665. {
+        14.
+    } else {
+        ((w - rail - 640.) / 2.).max(28.)
+    };
     let mut reopen = launch("--settings");
     reopen.wait();
     pause(150);
     desk.shot(&dir.join("general.png"));
-    desk.click(nav(154.));
+    desk.click(nav(290.));
     pause(180);
     desk.shot(&dir.join("tools-light.png"));
     // 切换主题即时预览；实际点击保存后关闭并重新进入，验证不是只改了窗口配色。
-    desk.click(nav(186.));
+    desk.click(nav(331.));
     pause(120);
     desk.shot(&dir.join("ocr.png"));
     // 尚未安装引擎也可以先关闭自启动。下方的复制选项在小窗口里需要滚动。
-    desk.click(ui(w - inset - 34., 85.));
-    if h < 580. {
+    desk.click(ui(w - inset - 34., 112.));
+    {
         desk.move_to(ui(rail + inset + 40., 150.));
         if let Some(input) = &desk.input {
-            input.scroll(12);
+            input.scroll(50);
         } else {
-            xdo(&desk.display, &["click", "--repeat", "12", "5"]);
+            xdo(&desk.display, &["click", "--repeat", "50", "5"]);
         }
         pause(300);
     }
-    desk.click(ui(w - inset - 36., (h - 114.).min(460.)));
-    desk.click(nav(122.));
-    desk.click(ui(w - inset - 32., 105.));
+    desk.click(ui(w - inset - 36., h - 160.));
+    desk.click(nav(167.));
+    desk.click(ui(w - inset - 42., 168.));
     pause(140);
     desk.click(ui(w - 53., h - 21.));
     pause(100);
@@ -295,16 +299,16 @@ fn gpui_settings_capture_and_memory() {
             (origin.0 + (rail + 5.) * origin.2) as u32,
             (origin.1 + 86. * origin.2) as u32
         )[..3],
-        [17, 22, 31]
+        [30, 32, 41]
     );
-    desk.click(nav(54.));
+    desk.click(nav(85.));
     pause(160);
     desk.shot(&dir.join("home-dark.png"));
-    desk.click(nav(154.));
+    desk.click(nav(290.));
     pause(150);
     // 直接点选常显标签，确认选中底色换到矩形，再返回画笔。
     let chip_x = rail + inset + 64.;
-    desk.click(ui(chip_x, 130.));
+    desk.click(ui(chip_x, 154.));
     let shapes = desk.shot(&dir.join("tool-rectangle.png"));
     // 不取圆角边缘的单个像素，X11 高 DPI 的抗锯齿可能改变该像素。
     let selected_pixels = |image: &ShmImage, y: u32| {
@@ -316,24 +320,24 @@ fn gpui_settings_capture_and_memory() {
                     (origin.1 + f64::from(dy) * origin.2) as u32,
                 );
                 // GPUI 在不同输入后端可能仍显示按下态，比较蓝色底的明度与色差。
-                r > 120 && b > 190 && b.saturating_sub(g) > 40 && g.saturating_sub(r) > 20
+                r > 120 && b > 190 && b.saturating_sub(g) > 50 && g.saturating_sub(r) > 5
             })
             .count()
     };
     assert!(
-        selected_pixels(&shapes, 124) > 150 && selected_pixels(&shapes, 97) < 30,
+        selected_pixels(&shapes, 147) > 150 && selected_pixels(&shapes, 118) < 30,
         "矩形标签应该取代画笔成为选中项"
     );
-    desk.click(ui(chip_x, 103.));
+    desk.click(ui(chip_x, 125.));
     let tools = desk.shot(&dir.join("tools.png"));
     let scale = f64::from(desk.output.scale);
     let (l, r, y) = preview_slider(
         &tools,
         RectPx::new(
             (origin.0 + (rail + inset) * origin.2) as i32,
-            (origin.1 + 234. * origin.2) as i32,
+            (origin.1 + 324. * origin.2) as i32,
             ((w - rail - 2. * inset) * origin.2) as u32,
-            ((h.min(355.) - 35. - 234.) * origin.2) as u32,
+            ((h.min(420.) - 56. - 324.) * origin.2) as u32,
         ),
     );
     let at = |v: f64| {
@@ -359,10 +363,10 @@ fn gpui_settings_capture_and_memory() {
         "{text}"
     );
     desk.shot(&dir.join("saved-settings.png"));
-    desk.click(nav(54.));
+    desk.click(nav(85.));
     pause(160);
     meter.phase(gui_memory::HANDOFF);
-    desk.click(ui(rail + inset + 85., 151.));
+    desk.click(ui(rail + inset + 85., 206.));
     gui.wait();
     let busy = || {
         babry::daemon::send(&babry::daemon::Request::Status)

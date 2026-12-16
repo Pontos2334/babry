@@ -148,6 +148,7 @@ pub fn run_prepared(
     output: Option<String>,
     cleanup_on_exit: bool,
     mut image: ShmImage,
+    control: Option<babry::pins::Control>,
 ) -> Result<(), String> {
     let mut pixmap = pixmap_from_shm(&image)?;
     let outputs = compositor::outputs()?;
@@ -169,6 +170,10 @@ pub fn run_prepared(
         output.x + (output.width.saturating_sub(size.0) / 2) as i32,
         output.y + (output.height.saturating_sub(size.1) / 2) as i32,
     );
+    if let Some(c) = &control {
+        origin.0 += c.offset.min(origin.0 - output.x);
+        origin.1 += c.offset.min(origin.1 - output.y);
+    }
     let window = create_window(
         &conn,
         &screen,
@@ -202,6 +207,9 @@ pub fn run_prepared(
     };
 
     let result: Result<(), String> = 'outer: loop {
+        if control.as_ref().is_some_and(babry::pins::Control::closed) {
+            break Ok(());
+        }
         while let Some(event) = conn.poll_for_event().map_err(|e| e.to_string())? {
             let in_menu = |w: xproto::Window, menu: &Option<Menu>| {
                 menu.as_ref().is_some_and(|m| m.surface.window == w)
@@ -527,13 +535,14 @@ pub fn run_prepared(
             dirty = false;
         }
         conn.flush().map_err(|e| e.to_string())?;
-        let mut pollfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        let mut pollfd =
+            [fd, control.as_ref().map_or(-1, babry::pins::Control::fd)].map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
         // SAFETY: pollfd 指向栈上的有效对象。
-        unsafe { libc::poll(&mut pollfd, 1, 200) };
+        unsafe { libc::poll(pollfd.as_mut_ptr(), 2, 200) };
     };
 
     close_menu(&mut menu);

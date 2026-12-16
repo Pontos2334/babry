@@ -168,7 +168,9 @@ pub fn run_surface_with_cleanup(
     output: Option<String>,
     cleanup_on_exit: bool,
 ) -> Result<(), String> {
-    run_prepared(path, output, cleanup_on_exit, clip_pin::load_image(path)?)
+    let image = clip_pin::load_image(path)?;
+    let control = crate::pins::Control::register(&image);
+    run_prepared(path, output, cleanup_on_exit, image, control)
 }
 
 pub fn run_prepared(
@@ -176,6 +178,7 @@ pub fn run_prepared(
     output: Option<String>,
     cleanup_on_exit: bool,
     image: ShmImage,
+    control: Option<crate::pins::Control>,
 ) -> Result<(), String> {
     let outputs = compositor::outputs()?;
     let selected = compositor::select_output(&outputs, output.as_deref())?;
@@ -209,8 +212,11 @@ pub fn run_prepared(
         .min(1.0);
     let width = (natural.0 * fit).round().max(1.0) as u32;
     let height = (natural.1 * fit).round().max(1.0) as u32;
-    let x = (selected.width.saturating_sub(width) / 2) as i32;
-    let y = (selected.height.saturating_sub(height) / 2) as i32;
+    let offset = control.as_ref().map_or(0, |c| c.offset);
+    let x = ((selected.width.saturating_sub(width) / 2) as i32 + offset)
+        .min(selected.width.saturating_sub(width) as i32);
+    let y = ((selected.height.saturating_sub(height) / 2) as i32 + offset)
+        .min(selected.height.saturating_sub(height) as i32);
 
     let surface = compositor.create_surface(&qh);
     let viewport = viewporter.get_viewport(&surface, &qh, ());
@@ -309,9 +315,9 @@ pub fn run_prepared(
         hud: LoadedHud::from_system_config(),
         dark,
     };
-    while !pin.exit {
-        queue
-            .blocking_dispatch(&mut pin)
+    let wake = control.as_ref().map_or(-1, crate::pins::Control::fd);
+    while !pin.exit && !control.as_ref().is_some_and(crate::pins::Control::closed) {
+        crate::screencopy::dispatch_or_wake(&mut queue, &mut pin, wake)
             .map_err(|e| format!("贴图 Wayland 事件失败: {e}"))?;
     }
     if let Some(temp_path) = pin.cleanup_path.take() {
@@ -509,10 +515,7 @@ impl Pin {
         self.menu = None;
         let margin = self.hud.shadow_margin();
         let (w, h) = self.hud.context_menu_size(MENU_ITEMS.len());
-        let size = (
-            (w + margin * 2.0) as u32,
-            (h + margin * 2.0) as u32,
-        );
+        let size = ((w + margin * 2.0) as u32, (h + margin * 2.0) as u32);
         let x = (f64::from(self.x) + at.0 - f64::from(margin)).round() as i32;
         let y = (f64::from(self.y) + at.1 - f64::from(margin)).round() as i32;
         let x = x.clamp(0, self.screen.0.saturating_sub(size.0) as i32);
