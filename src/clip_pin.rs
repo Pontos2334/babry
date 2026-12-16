@@ -210,15 +210,16 @@ impl ClipboardReader {
                     .stdin(Stdio::null())
                     .stderr(Stdio::null());
                 // 文字只生成预览，避免复制大段日志时为整个剪贴板内容分配内存。
-                if mime.to_ascii_lowercase().starts_with("text/plain")
-                    || mime.starts_with("text/html")
+                let lower = mime.to_ascii_lowercase();
+                if lower.starts_with("text/plain")
+                    || lower.starts_with("text/html")
                     || matches!(mime, "UTF8_STRING" | "TEXT" | "STRING")
                 {
                     const LIMIT: u64 = 64 * 1024;
                     let mut child = command
                         .stdout(Stdio::piped())
                         .spawn()
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|error| format!("无法启动 wl-paste: {error}"))?;
                     let mut bytes = Vec::new();
                     let read = child
                         .stdout

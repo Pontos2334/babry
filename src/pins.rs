@@ -54,8 +54,9 @@ impl Control {
     }
     pub fn register(image: &ShmImage) -> Option<Self> {
         let dir = directory().ok()?;
-        let active = clients(&dir, false).ok()?;
-        Self::bind(&dir, image, active.len()).ok()
+        let _guard = lock(&dir).ok()?;
+        let (_, count) = clients(&dir, false).ok()?;
+        Self::bind(&dir, image, count).ok()
     }
     pub fn fd(&self) -> RawFd {
         self.socket.as_raw_fd()
@@ -71,8 +72,10 @@ impl Drop for Control {
     }
 }
 
-fn clients(dir: &Path, close: bool) -> io::Result<HashSet<u64>> {
+fn clients(dir: &Path, close: bool) -> io::Result<(HashSet<u64>, usize)> {
     let mut hashes = HashSet::new();
+    let mut count = 0usize;
+    let mut first_error = None;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -90,18 +93,43 @@ fn clients(dir: &Path, close: bool) -> io::Result<HashSet<u64>> {
         match socket.connect(entry.path()) {
             Ok(()) => {
                 if close {
-                    socket.send(&[1])?;
+                    match socket.send(&[1]) {
+                        Ok(_) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                            ) =>
+                        {
+                            let _ = fs::remove_file(entry.path());
+                            continue;
+                        }
+                        Err(e) => {
+                            if first_error.is_none() {
+                                first_error = Some(e);
+                            }
+                            continue;
+                        }
+                    }
                 }
                 hashes.insert(hash);
+                count += 1;
             }
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 let _ = fs::remove_file(entry.path());
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+            Err(e) => {
+                if first_error.is_none() {
+                    first_error = Some(e);
+                }
+            }
         }
     }
-    Ok(hashes)
+    if let Some(err) = first_error {
+        return Err(err);
+    }
+    Ok((hashes, count))
 }
 
 fn lock(dir: &Path) -> Result<File, String> {
@@ -183,7 +211,7 @@ pub fn next(screen: (u32, u32), scale: f32) -> Result<(PreparedPin, Control), St
     let dir = directory()?;
     // 锁只覆盖选图和注册，连续按键不会同时拿到同一张图。
     let _guard = lock(&dir)?;
-    let active = clients(&dir, false).map_err(|e| e.to_string())?;
+    let (active, count) = clients(&dir, false).map_err(|e| e.to_string())?;
     let settings = config::EditorSettings::load(false)?.0;
     let history = settings.pin_history;
     let current = clip_pin::prepare_with_limit(screen, scale, settings.text_lines);
@@ -219,7 +247,7 @@ pub fn next(screen: (u32, u32), scale: f32) -> Result<(PreparedPin, Control), St
     } else {
         current?
     };
-    let control = Control::bind(&dir, &pin.image, active.len()).map_err(|e| {
+    let control = Control::bind(&dir, &pin.image, count).map_err(|e| {
         if pin.delete_on_exit {
             let _ = fs::remove_file(&pin.path);
         }
@@ -243,13 +271,20 @@ mod tests {
         let b = ShmImage::new(14, 12, 56).unwrap();
         let first = Control::bind(dir.path(), &a, 0).unwrap();
         let second = Control::bind(dir.path(), &b, 1).unwrap();
-        let active = clients(dir.path(), false).unwrap();
+        let (active, count) = clients(dir.path(), false).unwrap();
         assert_eq!(active.len(), 2);
+        assert_eq!(count, 2);
         assert!(!first.closed());
         assert!(active.contains(&fingerprint(&a)));
+        // 残留的死套接字不会阻断其余贴图的关闭与清理。
+        let stale = dir.path().join("p-0000000000000001-999999");
+        let dead = UnixDatagram::bind(&stale).unwrap();
+        drop(dead);
         clients(dir.path(), true).unwrap();
+        assert!(!stale.exists());
         assert!(first.closed() && second.closed());
         drop((first, second));
-        assert!(clients(dir.path(), false).unwrap().is_empty());
+        let (active, count) = clients(dir.path(), false).unwrap();
+        assert!(active.is_empty() && count == 0);
     }
 }

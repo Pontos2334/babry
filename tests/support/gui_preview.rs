@@ -247,26 +247,27 @@ fn gpui_settings_capture_and_memory() {
         )
     };
     let (w, h) = (origin.3, origin.4);
-    let rail = if w < 665. { 132. } else { 174. };
+    let rail = if w < 680. { 140. } else { 188. };
     let nav = |y| ui(rail / 2., y);
-    let inset = if w < 665. {
-        14.
+    let inset = if w < 680. {
+        16.
     } else {
-        ((w - rail - 640.) / 2.).max(28.)
+        ((w - rail - 660.) / 2.).max(32.)
     };
+    let save_btn = ui(w - inset - 40., h - 32.);
     let mut reopen = launch("--settings");
     reopen.wait();
     pause(150);
     desk.shot(&dir.join("general.png"));
-    desk.click(nav(290.));
+    desk.click(nav(317.));
     pause(180);
     desk.shot(&dir.join("tools-light.png"));
     // 切换主题即时预览；实际点击保存后关闭并重新进入，验证不是只改了窗口配色。
-    desk.click(nav(331.));
+    desk.click(nav(361.));
     pause(120);
     desk.shot(&dir.join("ocr.png"));
     // 尚未安装引擎也可以先关闭自启动。下方的复制选项在小窗口里需要滚动。
-    desk.click(ui(w - inset - 34., 112.));
+    desk.click(ui(w - inset - 44., 121.));
     {
         desk.move_to(ui(rail + inset + 40., 150.));
         if let Some(input) = &desk.input {
@@ -276,11 +277,11 @@ fn gpui_settings_capture_and_memory() {
         }
         pause(300);
     }
-    desk.click(ui(w - inset - 36., h - 160.));
-    desk.click(nav(167.));
-    desk.click(ui(w - inset - 42., 168.));
+    desk.click(ui(w - inset - 40., h - 175.));
+    desk.click(nav(185.));
+    desk.click(ui(w - inset - 42., 180.));
     pause(140);
-    desk.click(ui(w - 53., h - 21.));
+    desk.click(save_btn);
     pause(100);
     let saved = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -301,14 +302,14 @@ fn gpui_settings_capture_and_memory() {
         )[..3],
         [27, 27, 27]
     );
-    desk.click(nav(85.));
+    desk.click(nav(94.));
     pause(160);
     desk.shot(&dir.join("home-dark.png"));
-    desk.click(nav(290.));
+    desk.click(nav(317.));
     pause(150);
     // 直接点选常显标签，确认选中底色换到矩形，再返回画笔。
-    let chip_x = rail + inset + 64.;
-    desk.click(ui(chip_x, 154.));
+    let chip_x = rail + inset + 74.;
+    desk.click(ui(chip_x, 173.));
     let shapes = desk.shot(&dir.join("tool-rectangle.png"));
     // 不取圆角边缘的单个像素，X11 高 DPI 的抗锯齿可能改变该像素。
     let selected_pixels = |image: &ShmImage, y: u32| {
@@ -319,25 +320,25 @@ fn gpui_settings_capture_and_memory() {
                     (origin.0 + (chip_x - 12. + f64::from(dx)) * origin.2) as u32,
                     (origin.1 + f64::from(dy) * origin.2) as u32,
                 );
-                // GPUI 在不同输入后端可能仍显示按下态，比较蓝色底的明度与色差。
-                r > 120 && b > 190 && b.saturating_sub(g) > 50 && g.saturating_sub(r) > 5
+                // 深色单色主题选中底为暖白 accent (0xf0eeeb)，允许按下态轻微压暗。
+                r > 190 && g > 190 && b > 190 && r.abs_diff(b) < 20
             })
             .count()
     };
     assert!(
-        selected_pixels(&shapes, 147) > 150 && selected_pixels(&shapes, 118) < 30,
+        selected_pixels(&shapes, 166) > 150 && selected_pixels(&shapes, 130) < 30,
         "矩形标签应该取代画笔成为选中项"
     );
-    desk.click(ui(chip_x, 125.));
+    desk.click(ui(chip_x, 137.));
     let tools = desk.shot(&dir.join("tools.png"));
     let scale = f64::from(desk.output.scale);
     let (l, r, y) = preview_slider(
         &tools,
         RectPx::new(
             (origin.0 + (rail + inset) * origin.2) as i32,
-            (origin.1 + 324. * origin.2) as i32,
+            (origin.1 + 360. * origin.2) as i32,
             ((w - rail - 2. * inset) * origin.2) as u32,
-            ((h.min(420.) - 56. - 324.) * origin.2) as u32,
+            (((h - 64.).min(450.) - 360.) * origin.2) as u32,
         ),
     );
     let at = |v: f64| {
@@ -355,7 +356,7 @@ fn gpui_settings_capture_and_memory() {
     assert!(!rejected.0.wait().unwrap().success());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
     desk.shot(&dir.join("pending-settings.png"));
-    desk.click(ui(w - 53., h - 21.));
+    desk.click(save_btn);
     pause(200);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
@@ -363,10 +364,10 @@ fn gpui_settings_capture_and_memory() {
         "{text}"
     );
     desk.shot(&dir.join("saved-settings.png"));
-    desk.click(nav(85.));
+    desk.click(nav(94.));
     pause(160);
     meter.phase(gui_memory::HANDOFF);
-    desk.click(ui(rail + inset + 85., 206.));
+    desk.click(ui(rail + inset + 85., 219.));
     gui.wait();
     let busy = || {
         babry::daemon::send(&babry::daemon::Request::Status)

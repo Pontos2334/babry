@@ -411,6 +411,7 @@ impl Settings {
         if (a.shortcuts.pin != b.shortcuts.pin || a.shortcuts.close_pins != b.shortcuts.close_pins)
             && config::default_config_path().as_deref() == Some(target.as_path())
             && babry::compositor::Backend::detect() == Ok(babry::compositor::Backend::Niri)
+            && babry::niri_keys::installed()
         {
             babry::niri_keys::sync(&b.shortcuts, save)?;
         } else {

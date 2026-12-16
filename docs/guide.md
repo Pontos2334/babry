@@ -18,7 +18,7 @@
 | `` Ctrl+` `` | 关闭本次会话的所有贴图，保留原文件 | 全局，`babry --close-pins` |
 | 空格 | 复制选区与标注，同时保存 PNG | 截图与编辑，输入文字时保留空格 |
 
-在 niri 上，点击「应用到 niri」或运行 `babry --sync-shortcuts` 即可启用默认全局键。直接修改这两项并保存也会同步到 niri。全局键优先于应用内快捷键，例如浏览器的 `Ctrl+1`。要释放某个全局键，清除对应绑定后保存。其他桌面请[手动绑定命令](#合成器快捷键配置)。空格键由编辑器处理，无需全局绑定。
+在 niri 上，点击「应用到 niri」或运行 `babry --sync-shortcuts` 即可启用默认全局键。启用后修改这两项并保存会自动同步到 niri；未启用或配置文件为软链时，保存操作只写入 Babry 配置，不影响手动维护。全局键优先于应用内快捷键，例如浏览器的 `Ctrl+1`。要释放某个全局键，清除对应绑定后保存。其他桌面请[手动绑定命令](#合成器快捷键配置)。空格键由编辑器处理，无需全局绑定。
 
 ## 快速开始
 
@@ -124,6 +124,7 @@ babry --gui            # 打开截图工作台（完整版）
 babry --settings       # 直接打开设置
 babry                  # CV 智能区域截图：悬停吸附，单击确认
 babry --smart          # 同上，显式使用智能选区
+babry --capture out.png # 选区确认后直接保存 PNG 到指定路径并退出
 babry --screen         # 截取全屏并直接进入编辑
 babry --pin image.png  # 将已有图片作为屏幕贴图
 babry --pin-clipboard  # 将剪贴板中的图片或文本直接贴图到桌面（不依赖 Qt）
@@ -362,7 +363,7 @@ niri 和 Hyprland 返回精确窗口位置时，Babry 会分别换算四条边�
 
 文字会渲染成图片，默认预览开头最多 8 行、约 240 个字符，自动换行也计入行数。超出部分用省略号表示，剪贴板中的原文保持完整。可在「截图与贴图 → 文字贴图」选择 3、8 或 16 行。历史记录只读取图片用于贴图。
 
-通过工具栏的贴图按钮、`babry --pin <图片>` 或 `babry --pin-clipboard`（读取剪贴板中的图片、`file://` 图片文件或纯文本/HTML，无需 Qt），Babry 会以置顶无装饰窗口显示贴图，并沿边缘绘有 **1px 中性灰细边框**（Wayland 使用独立 1px `wl_subsurface` 边框，任意缩放下保持 1px 清晰且不修改原图）。贴图支持以下操作：
+通过工具栏的贴图按钮、`babry --pin <图片>` 或 `babry --pin-clipboard`（读取剪贴板中的图片、`file://` 图片文件或纯文本/HTML，无需 Qt），Babry 默认以独立浮动无装饰窗口显示贴图（`[pin].window_mode = true`，支持跨屏拖动与 niri 窗口控制；设为 `false` 可改回单屏置顶 layer-shell 悬浮层），并沿边缘绘有 **1px 中性灰细边框**（Wayland 使用独立 1px `wl_subsurface` 边框，任意缩放下保持 1px 清晰且不修改原图）。贴图支持以下操作：
 
 - 左键拖动：移动贴图
 - 拖动四边或四角：调整贴图尺寸（最小 64px）
@@ -383,9 +384,9 @@ babry --output DP-1 --screen
 babry --output DP-1 --pin image.png
 ```
 
-`--output NAME` 可以与截图或贴图命令组合。显示器名称、逻辑位置和尺寸通过 Wayland `wl_output`/`xdg_output` 读取，分数缩放由当前 mode 的物理尺寸除以逻辑尺寸推导；焦点显示器通过 niri/Hyprland 的 IPC socket 或 KWin 的 `org.kde.KWin.activeOutputName()` 查询。默认只截取焦点显示器：niri/Hyprland 使用 `zwlr_screencopy` 把像素直接写入共享内存，KDE 调用 KWin 的 `org.kde.KWin.ScreenShot2` D-Bus 接口（返回原始像素，不经过 XDG Portal；Plasma 6.8 起无需额外桌面文件声明）。编辑覆盖层绑定到被截取的显示器。无法获取焦点时使用第一个启用的显示器；指定不存在的显示器会报错。
+`--output NAME` 可以与截图或贴图命令组合。显示器名称、逻辑位置和尺寸通过 Wayland `wl_output`/`xdg_output` 读取，分数缩放由当前 mode 的物理尺寸除以逻辑尺寸推导；焦点显示器通过 niri/Hyprland 的 IPC socket 或 KWin 的 `org.kde.KWin.activeOutputName()` 查询。在 wlroots/niri/Hyprland 上执行区域截图且未指定 `--output` 时，Babry 会并发捕获全部已启用显示器并开启多屏联动：鼠标移入其他显示器即可切换焦点（可在「截图与贴图 → 悬停切换焦点屏幕」或 `[capture].follow_pointer = false` 改为点击切换）。指定 `--output` 或全屏截图时仅捕获目标显示器；KDE 调用 KWin 的 `org.kde.KWin.ScreenShot2` D-Bus 接口（返回原始像素，不经过 XDG Portal；Plasma 6.8 起无需额外桌面文件声明）。无法获取焦点时使用第一个启用的显示器；指定不存在的显示器会报错。
 
-当前截图按指定显示器单独捕获，贴图初始尺寸也按目标显示器的逻辑尺寸和缩放计算。跨显示器拖动、把同一张贴图动态迁移到另一块输出，以及不同输出间的实时 layer-shell 重绑定仍在完善中。
+贴图默认以独立浮动 `xdg_toplevel` 窗口显示（`[pin].window_mode = true`），支持跨显示器拖动、自动适配目标显示器的缩放比例以及 niri 窗口控制；在设置中关闭后可切换为单屏置顶的 layer-shell 悬浮层。
 
 ### X11
 

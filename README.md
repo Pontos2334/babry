@@ -122,6 +122,7 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
 
 ```sh
 babry                       # 智能选区
+babry --capture out.png     # 选区确认后直接保存 PNG 到指定路径并退出
 babry --screen              # 全屏截图并编辑
 babry --nudge shrink down 20 # 从当前选区或长图底部裁掉 20 像素
 babry --edit image.png      # 标注已有图片

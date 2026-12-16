@@ -111,6 +111,18 @@ struct ScreenSurface {
     _output: Option<BoundOutput>,
 }
 
+impl Drop for ScreenSurface {
+    fn drop(&mut self) {
+        if let Some(buffer) = self.backdrop_buffer.take() {
+            buffer.destroy();
+        }
+        if let Some(pool) = self.backdrop_pool.take() {
+            pool.destroy();
+        }
+        self.viewport.destroy();
+    }
+}
+
 /// 长图画布轮换两块 wl_shm，保留每块中未变化的底图。
 struct SoftSurface {
     pool: SlotPool,
@@ -248,7 +260,8 @@ impl NativeEditor {
                              source: Arc<ShmImage>,
                              logical: (u32, u32),
                              seeds: Vec<compositor::WindowSeed>,
-                             with_backdrop: bool|
+                             with_backdrop: bool,
+                             active: bool|
          -> Result<ScreenSurface, String> {
             let bound = output_name
                 .as_deref()
@@ -265,7 +278,11 @@ impl NativeEditor {
             );
             layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
             layer.set_exclusive_zone(-1);
-            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            layer.set_keyboard_interactivity(if active {
+                KeyboardInteractivity::Exclusive
+            } else {
+                KeyboardInteractivity::None
+            });
             layer.set_size(0, 0);
             layer.commit();
             let (backdrop_pool, backdrop_buffer) = if with_backdrop {
@@ -299,6 +316,7 @@ impl NativeEditor {
             session.logical,
             session.seeds,
             !session.canvas,
+            true,
         )?);
         for extra in session.extra_screens {
             let logical = (extra.output_info.width, extra.output_info.height);
@@ -310,6 +328,7 @@ impl NativeEditor {
                 logical,
                 extra.seeds,
                 true,
+                false,
             ) {
                 screens.push(screen);
             }
@@ -511,6 +530,12 @@ impl NativeEditor {
         // 旧屏立刻恢复无遮罩的静态截图，不保留残余选区框或工具栏。
         {
             let old = &mut self.screens[prev];
+            if self.ime_layer {
+                old.layer.set_layer(Layer::Overlay);
+                self.ime_layer = false;
+            }
+            old.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
             old.viewport
                 .set_destination(old.logical.0 as i32, old.logical.1 as i32);
             if let Some(buf) = &old.backdrop_buffer {
@@ -569,8 +594,13 @@ impl NativeEditor {
         self.output_info = info;
         self.configured = false;
         self.frame_pending = false;
+        self.screens[next]
+            .layer
+            .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         if self.screens[next].configured {
             self.activate_scene(connection, qh);
+        } else {
+            self.screens[next].layer.commit();
         }
     }
 
@@ -724,8 +754,12 @@ impl NativeEditor {
         self.screens[0].viewport.destroy();
         self.screens[0].viewport = viewport;
         self.screens[0].layer = layer;
-        self.screens[0].backdrop_buffer = None;
-        self.screens[0].backdrop_pool = None;
+        if let Some(buf) = self.screens[0].backdrop_buffer.take() {
+            buf.destroy();
+        }
+        if let Some(pool) = self.screens[0].backdrop_pool.take() {
+            pool.destroy();
+        }
         // 等新表面 configure 后再画。
         self.configured = false;
         self.frame_pending = false;
@@ -1001,7 +1035,16 @@ impl CompositorHandler for NativeEditor {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
+    fn frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if *surface != *self.active_screen().layer.wl_surface() {
+            return;
+        }
         self.frame_pending = false;
         if !self.presented {
             self.presented = true;
@@ -1213,6 +1256,11 @@ impl PointerHandler for NativeEditor {
                     && !self.core.canvas
                     && !self.core.is_exporting()
                     && self.core.pointer_drag.is_none()
+                    && !self.core.text_editing
+                    && self.core.pending.is_none()
+                    && !self.core.ui.picker.sampling
+                    && self.core.ui.number_input.is_none()
+                    && self.core.ui.picker.input.is_none()
                     && self.core.marks.is_empty();
                 match event.kind {
                     PointerEventKind::Enter { serial } => {
@@ -1241,7 +1289,6 @@ impl PointerHandler for NativeEditor {
                     PointerEventKind::Press { button: LEFT, .. } => {
                         if can_click {
                             self.switch_screen(screen_idx, Some(event.position), connection, qh);
-                            self.core.handle_press(event.position);
                             self.update_cursor(event.position);
                         }
                     }

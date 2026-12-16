@@ -90,7 +90,11 @@ fn slice_remaining(path: &Path, mount: &Path) -> Result<u64, String> {
 pub fn enter(command: &cli::Command) -> Result<(), String> {
     if matches!(
         command,
-        cli::Command::Help | cli::Command::Version | cli::Command::Nudge(_)
+        cli::Command::Help
+            | cli::Command::Version
+            | cli::Command::Nudge(_)
+            | cli::Command::ClosePins
+            | cli::Command::SyncShortcuts
     ) || env::var_os(LIMITS).as_deref() != Some(OsStr::new("1"))
     {
         return Ok(());

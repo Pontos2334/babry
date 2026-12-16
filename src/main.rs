@@ -212,6 +212,9 @@ fn dispatch_standalone(command: cli::Command, save_dir: Option<PathBuf>) -> Resu
 }
 
 fn capture_to_session(path: &Path, output: Option<String>) -> Result<(), String> {
+    if path.is_dir() {
+        return Err(format!("输出路径是目录，请指定文件名: {}", path.display()));
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && !parent.is_dir()
     {

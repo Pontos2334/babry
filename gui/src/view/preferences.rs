@@ -184,8 +184,13 @@ impl Center {
             }
             "backspace" | "delete" => String::new(),
             "space" | " " => "Space".into(),
-            "`" | "grave" => "grave".into(),
+            "`" | "~" | "grave" => "grave".into(),
             "control" | "shift" | "alt" | "super" => return true,
+            key if m.shift && key.len() == 1 => key
+                .chars()
+                .next()
+                .and_then(babry::shortcuts::unshift_symbol)
+                .map_or_else(|| key.to_ascii_uppercase(), str::to_owned),
             key => key.to_ascii_uppercase(),
         };
         let mut chord = String::new();
@@ -294,6 +299,9 @@ impl Center {
                         true,
                         t,
                         cx.listener(|s, _, w, cx| {
+                            if s.manager.busy {
+                                return;
+                            }
                             s.save(w, cx);
                             if s.error {
                                 return;

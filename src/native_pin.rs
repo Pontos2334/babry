@@ -86,6 +86,8 @@ enum PinSurface {
         window: Window,
         niri_window_id: Option<u64>,
         niri_setup_done: bool,
+        niri_setup_attempts: u8,
+        size_unlocked: bool,
         initial_offset: i32,
         requested_output: Option<String>,
     },
@@ -313,6 +315,8 @@ pub fn run_prepared(
                 window,
                 niri_window_id: None,
                 niri_setup_done: backend != Some(Backend::Niri),
+                niri_setup_attempts: 0,
+                size_unlocked: false,
                 initial_offset: offset,
                 requested_output,
             }
@@ -648,42 +652,55 @@ fn resize_edge_for(edges: (bool, bool, bool, bool)) -> ResizeEdge {
 }
 
 impl Pin {
-    /// 浮动窗口首次呈现后：解除初始固定尺寸锁以便自由缩放，并同步 niri 浮动状态与位置。
-    fn on_first_frame(&mut self) {
+    /// 浮动窗口首次呈现后：先同步 niri 浮动状态与位置，再解除初始固定尺寸锁以便自由缩放。
+    fn on_first_frame(&mut self, qh: &QueueHandle<Self>) {
+        const MAX_NIRI_SETUP_ATTEMPTS: u8 = 10;
         let PinSurface::Window {
             window,
             niri_window_id,
             niri_setup_done,
+            niri_setup_attempts,
+            size_unlocked,
             initial_offset,
             requested_output,
         } = &mut self.surface
         else {
             return;
         };
-        window.set_min_size(Some((MIN_PIN_SIZE as u32, MIN_PIN_SIZE as u32)));
-        window.set_max_size(None);
-        window.commit();
-        if *niri_setup_done {
-            return;
+        if !*niri_setup_done {
+            if let Some((id, is_floating)) =
+                compositor::niri_window_for_pid(std::process::id(), PIN_APP_ID)
+            {
+                *niri_window_id = Some(id);
+                *niri_setup_done = true;
+                if !is_floating {
+                    let _ = compositor::niri_float_window(id);
+                }
+                if let Some(target_output) = requested_output.as_deref()
+                    && compositor::focused_name().as_deref() != Some(target_output)
+                {
+                    let _ = compositor::niri_move_window_to_monitor(id, target_output);
+                }
+                if *initial_offset != 0 {
+                    let delta = f64::from(*initial_offset);
+                    let _ = compositor::niri_move_floating_window_by(id, delta, delta);
+                }
+            } else {
+                *niri_setup_attempts = niri_setup_attempts.saturating_add(1);
+                if *niri_setup_attempts < MAX_NIRI_SETUP_ATTEMPTS {
+                    let surface = window.wl_surface();
+                    surface.frame(qh, surface.clone());
+                    window.commit();
+                    return;
+                }
+                *niri_setup_done = true;
+            }
         }
-        let Some((id, is_floating)) =
-            compositor::niri_window_for_pid(std::process::id(), PIN_APP_ID)
-        else {
-            return;
-        };
-        *niri_window_id = Some(id);
-        *niri_setup_done = true;
-        if !is_floating {
-            let _ = compositor::niri_float_window(id);
-        }
-        if let Some(target_output) = requested_output.as_deref()
-            && compositor::focused_name().as_deref() != Some(target_output)
-        {
-            let _ = compositor::niri_move_window_to_monitor(id, target_output);
-        }
-        if *initial_offset != 0 {
-            let delta = f64::from(*initial_offset);
-            let _ = compositor::niri_move_floating_window_by(id, delta, delta);
+        if !*size_unlocked {
+            window.set_min_size(Some((MIN_PIN_SIZE as u32, MIN_PIN_SIZE as u32)));
+            window.set_max_size(None);
+            window.commit();
+            *size_unlocked = true;
         }
     }
 
@@ -729,11 +746,13 @@ impl Pin {
                 };
                 positioner.set_size(size.0 as i32, size.1 as i32);
                 positioner.set_anchor_rect(
-                    (at.0 - f64::from(margin)).round() as i32,
-                    (at.1 - f64::from(margin)).round() as i32,
+                    at.0.round().clamp(0.0, f64::from(self.width)) as i32,
+                    at.1.round().clamp(0.0, f64::from(self.height)) as i32,
                     1,
                     1,
                 );
+                let offset = -(margin.round() as i32);
+                positioner.set_offset(offset, offset);
                 positioner.set_anchor(PosAnchor::BottomRight);
                 positioner.set_gravity(Gravity::BottomRight);
                 positioner.set_constraint_adjustment(
@@ -1190,8 +1209,16 @@ impl CompositorHandler for Pin {
         _: wl_output::Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.on_first_frame();
+    fn frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if *surface == *self.surface.wl_surface() {
+            self.on_first_frame(qh);
+        }
     }
     fn surface_enter(
         &mut self,
@@ -1429,8 +1456,9 @@ impl PointerHandler for Pin {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        // 同一帧内只应用最后一次移动；松开前先应用它，避免丢失最后一段位移。
+        // 同一帧内合并移动与滚轮事件，避免多次重排或重复 niri IPC 往返。
         let mut last_motion = None;
+        let mut axis_steps = 0.0;
         for event in events {
             if let Some(menu) = self.menu.as_mut()
                 && event.surface == *menu.shell.wl_surface()
@@ -1553,9 +1581,7 @@ impl PointerHandler for Pin {
                     } else {
                         vertical.absolute / 15.0
                     };
-                    if steps != 0.0 {
-                        self.zoom_by(0.9_f64.powf(steps));
-                    }
+                    axis_steps += steps;
                 }
                 _ => {}
             }
@@ -1563,6 +1589,9 @@ impl PointerHandler for Pin {
         }
         if let Some(position) = last_motion {
             self.motion(position);
+        }
+        if axis_steps != 0.0 {
+            self.zoom_by(0.9_f64.powf(axis_steps));
         }
     }
 }

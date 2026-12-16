@@ -37,17 +37,22 @@ impl BabryTray {
     }
 
     fn spawn_cli(&self, arg: &str) {
-        if let Ok(mut child) = Command::new(&self.exe)
+        let _ = self.spawn_cli_pid(arg);
+    }
+
+    fn spawn_cli_pid(&self, arg: &str) -> Option<u32> {
+        let mut child = Command::new(&self.exe)
             .arg(arg)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-        {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
+            .ok()?;
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Some(pid)
     }
 }
 
@@ -237,36 +242,18 @@ mod tests {
     #[test]
     fn tray_spawn_cli_reaps_exited_child() {
         let tray = BabryTray::new(PathBuf::from("/bin/true"));
-        tray.spawn_cli("--ignored");
-        let self_pid = std::process::id().to_string();
+        let pid = tray
+            .spawn_cli_pid("--ignored")
+            .expect("应该能启动 /bin/true");
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let has_zombie = std::fs::read_dir("/proc")
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|entry| {
-                    let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
-                        return false;
-                    };
-                    let ppid_matches = status
-                        .lines()
-                        .find_map(|l| l.strip_prefix("PPid:"))
-                        .is_some_and(|v| v.trim() == self_pid);
-                    let is_zombie = status
-                        .lines()
-                        .find_map(|l| l.strip_prefix("State:"))
-                        .is_some_and(|v| v.trim_start().starts_with('Z'));
-                    ppid_matches && is_zombie
-                });
-            if !has_zombie {
-                break;
-            }
+        // 子进程退出并被回收后，/proc/<pid> 条目（含 Z 态僵尸）必须完全消失。
+        while proc_dir.exists() {
             assert!(
                 std::time::Instant::now() < deadline,
-                "托盘启动的子进程退出后残留僵尸进程"
+                "托盘启动的子进程 {pid} 退出后仍残留（可能为僵尸进程）"
             );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }

@@ -652,6 +652,11 @@ impl Scene {
         for plane in planes {
             plane.destroy();
         }
+        self.mask_buffer.destroy();
+        self.border_buffer.destroy();
+        self.caret_buffer.destroy();
+        self._screenshot.destroy();
+        self._screenshot_pool.destroy();
         (self.compositor, self.subcompositor, self.viewporter)
     }
 
