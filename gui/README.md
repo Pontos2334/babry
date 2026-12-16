@@ -4,19 +4,20 @@
 
 | 页面 | 浅色 | 深色 |
 | --- | --- | --- |
-| 截图 | [工作台](../docs/images/workbench/home.png) | [工作台](../docs/images/workbench/home-dark.png) |
-| 常规设置 | [设置列表](../docs/images/workbench/general.png) | [设置列表](../docs/images/workbench/general-dark.png) |
-| 截图与贴图 | [选区与贴图设置](../docs/images/workbench/capture.png) | [选区与贴图设置](../docs/images/workbench/capture-dark.png) |
-| 快捷键 | [快捷键设置](../docs/images/workbench/shortcuts.png) | [快捷键设置](../docs/images/workbench/shortcuts-dark.png) |
-| 标注工具 | [画笔设置](../docs/images/workbench/tools-light.png) | [标注工具（深色）](../docs/images/workbench/saved-settings.png) |
+| 工作台 | [工作台（浅色）](../docs/images/workbench/home.png) | [工作台（深色）](../docs/images/workbench/home-dark.png) |
+| 常规设置 | [常规设置（浅色）](../docs/images/workbench/general.png) | [常规设置（深色）](../docs/images/workbench/general-dark.png) |
+| 截图与贴图 | [截图与贴图（浅色）](../docs/images/workbench/capture.png) | [截图与贴图（深色）](../docs/images/workbench/capture-dark.png) |
+| 快捷键 | [快捷键（浅色）](../docs/images/workbench/shortcuts.png) | [快捷键（深色）](../docs/images/workbench/shortcuts-dark.png) |
+| 标注工具 | [标注工具（浅色）](../docs/images/workbench/tools-light.png) | [标注工具（深色）](../docs/images/workbench/saved-settings.png) |
+| OCR 识别 | [OCR 设置（浅色）](../docs/images/workbench/ocr.png) | [OCR 设置（深色）](../docs/images/workbench/ocr-dark.png) |
 
-另见 [浅色 OCR 设置](../docs/images/workbench/ocr.png)、[深色 OCR 设置](../docs/images/workbench/ocr-dark.png)、[原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
+另见 [原生底栏（深色）](../docs/images/workbench/toolbar.png) 与 [原生底栏（浅色）](../docs/images/workbench/toolbar-light.png)。图片均截自真实窗口与原生渲染管线。
 
 ## 使用
 
-- **常规设置**可切换浅色、深色或跟随系统，并分别选择中英文字体。外观也会应用到截图工具栏。
-- **截图与贴图**可调整悬停遮罩、保存位置和 niri 窗口边框。默认依次贴出剪贴板内容、历史图片和最近截图。文字贴图默认预览 8 行，可改为 3 行或 16 行。[查看贴图顺序与操作](../docs/guide.md#贴图阶段)
-- **快捷键**可修改贴图、关闭所有贴图和复制并保存的按键。点击键帽开始录入，按退格键清除，按 Esc 取消。[启用全局贴图快捷键](../docs/guide.md#截图与贴图快捷键)
+- **常规设置**采用单色 Material 3 视觉风格，可切换浅色、深色或跟随系统、外挂界面主题（安装 2 个及以上主题时显示），并分别选择中英文字体。外观也会应用到截图工具栏。
+- **截图与贴图**可切换多屏悬停切换焦点屏幕（`capture.follow_pointer`）、悬停压暗遮罩（`capture.hover_mask`）、保存位置、niri 窗口边框与独立浮动窗口贴图（`pin.window_mode`，支持跨屏拖动与 niri 窗口控制）。默认依次贴出剪贴板内容、历史图片和最近截图；文字贴图以白底黑字清晰排版渲染，默认预览 8 行，可改为 3 行或 16 行。[查看贴图顺序与操作](../docs/guide.md#贴图阶段)
+- **快捷键**可修改贴图、关闭所有贴图和复制并保存的按键。点击键帽开始录入，按退格键清除，按 Esc 取消。在 niri 上启用同步后，保存修改会自动更新用户配置。[启用全局贴图快捷键](../docs/guide.md#截图与贴图快捷键)
 - **标注工具**可点选工具并拖动滑杆，用左右键微调。实时样张会缩小展示较粗的笔迹，编辑器使用实际配置值。
 
 点击「保存更改」或按 `Ctrl+S` 写入 `$XDG_CONFIG_HOME/babry/config.toml`（通常为 `~/.config/babry/config.toml`）。有未保存的修改时，退出前会提示确认。回到「工作台」启动区域或全屏截图后，工作台会先退出，再打开原生编辑器。

@@ -26,6 +26,10 @@ layer-shell 主表面直接显示截图  导出时按 64 行条带合成标注
 
 智能选区的层级标签与滚轮共用同一条候选路径。Wayland 的 `SnapMotion` 通过合成器帧回调在 110 毫秒内调整四角手柄的视口和标签位置。边框、命中判断和导出始终使用目标矩形。默认在悬停和滚轮切换时隐藏遮罩（`[capture].hover_mask = false`），磨砂面板从原亮度截图采样。拖动、键盘微调和确认会终止过渡并显示选区外遮罩。静止后不再请求动画帧。
 
+多显示器区域截图时，`screencopy::capture_all` 在单条 Wayland 连接上并发捕获全部启用输出；编辑器为每块屏幕建立覆盖层，仅当前活跃屏幕挂载 `Scene` 子表面与独占键盘焦点，切屏时销毁旧场景的缓冲与池并恢复旧屏静态底图。`--capture PATH` 在选区确认后直接走后台流式 PNG 导出至指定路径并退出。
+
+贴图进程在 Wayland 下默认创建无装饰 `xdg_toplevel` 独立浮动窗口（`[pin].window_mode = true`），首帧先同步 niri 浮动状态与位置后再解除固定尺寸锁，右键菜单使用 `xdg_popup`，支持跨显示器拖动与自动适配缩放；关闭该选项可回退为单屏置顶 `wlr-layer-shell` 表面。
+
 Wayland 编辑器取得键盘焦点后，在当前会话的私有目录绑定 `nudge.sock`。收到 `--nudge` 数据报后，编辑器和方向键共用 `Core::nudge`，按物理像素更新选区并回复结果。客户端最多等待 500 毫秒接收回复，不通过后台启动新窗口。
 
 `--pin-next` 优先通过同一个套接字请求编辑器贴出选区。没有活动编辑器时，贴图进程依次检查剪贴板、cliphist 图片和保存目录中的截图。启用历史时，Babry 根据图片尺寸和像素内容跳过已显示的图片。选择图片和注册套接字共用一把会话锁，避免连续按键选中同一张图。每个贴图进程监听独立的 Unix 数据报套接字，收到 `--close-pins` 的关闭请求后自行退出并清理临时文件。
@@ -60,14 +64,14 @@ src/
 ├── longshot.rs         # 滚动取帧、预览更新和中断提示
 ├── marks.rs            # 标注命令与 tiny-skia 光栅化
 ├── native_icons.rs     # 工具栏 SVG 图标几何
-├── native_pin.rs       # layer-shell 贴图
+├── native_pin.rs       # Wayland 独立浮动窗口（xdg_toplevel/xdg_popup）与 layer-shell 贴图
 ├── native_ui.rs        # 工具栏、菜单、提示条与磨砂玻璃绘制
 ├── native_ui/overview.rs  # 长截图侧边预览、裁剪手柄的绘制与命中
 ├── ocr.rs              # 外部 OCR 协议（子进程 CLI / Unix socket 与 JSON/纯文本解析）
 ├── ocr_worker.rs       # 内置与自定义 OCR 进程的状态与启停
 ├── pixels.rs           # 普通内存 RGBA 像素
 ├── scene.rs            # 子表面场景、纯色平面与标注瓦片
-├── screencopy.rs       # zwlr_screencopy 捕获到 memfd
+├── screencopy.rs       # zwlr_screencopy 单屏与多屏并发捕获到 memfd
 ├── shm_image.rs        # memfd 共享内存图像
 ├── smart_select.rs     # 智能选区检测与层级切换
 ├── smart_select/content.rs  # 多行文字分组、卡片内图像与表格边界
@@ -130,7 +134,7 @@ BABRY_TEST_BINARY="$PWD/target/release/babry" \
 
 ### 图标
 
-桌面图标使用 [babry-mark.svg](images/babry-mark.svg)。修改后运行 `gui/render-tray-icons.sh`，将五档透明 PNG 一并提交。脚本依赖 librsvg 提供的 `rsvg-convert`。工作台使用其中的 24 px 版本，托盘同时提供主题图标名和 ARGB 像素数据。
+桌面图标使用 [babry-mark.svg](images/babry-mark.svg)。修改后运行 `gui/render-tray-icons.sh`，将五档透明 PNG 一并提交。脚本依赖 librsvg 提供的 `rsvg-convert`。工作台使用其中的 48 px 版本，托盘同时提供主题图标名和 ARGB 像素数据。
 
 ### 启动与内存
 

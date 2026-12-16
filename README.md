@@ -56,13 +56,13 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
 
 | 想做什么 | 操作 |
 | --- | --- |
-| 截一张卡片 | 悬停后向上滚到整张卡片，向下滚回内部控件。单击或按 <kbd>Enter</kbd> 确认 |
+| 截一张卡片 | 悬停后向上滚到整张卡片，向下滚回内部控件。多屏下鼠标移入另一显示器自动切屏（可改为点击切换）；单击或按 <kbd>Enter</kbd> 确认 |
 | 微调选区 | 用方向键移动 1 像素，按住 <kbd>Ctrl</kbd> 向外扩展对应边，加按 <kbd>Shift</kbd> 向内收回。[选区快捷键](docs/guide.md#按像素微调) |
 | 标出操作顺序 | 选序号工具连续点击，或用箭头指向目标。文字工具在画布上直接输入，<kbd>Ctrl</kbd> + <kbd>Enter</kbd> 确认 |
 | 截完整页面 | 选中一个滚动区域，点长截图，向下滚动时在侧边实时预览。拖动上下手柄[边截边裁](docs/guide.md#长截图预览与裁剪)，停止后仍可调整或重置 |
 | 复制并保存 | 选框出现后或标注完成后，按 <kbd>空格</kbd> 复制图片并保存 PNG。输入文字时仍可正常打空格 |
-| 依次贴图 | 按 <kbd>Ctrl</kbd> + <kbd>1</kbd> 贴出选区。平时先贴剪贴板中的图片或文字，再按可依次贴出历史图片和最近截图 |
-| 管理贴图 | 滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭当前贴图，<kbd>Ctrl</kbd> + <kbd>&#96;</kbd> 关闭全部 |
+| 依次贴图 | 按 <kbd>Ctrl</kbd> + <kbd>1</kbd> 贴出选区。平时先贴剪贴板图片或白底黑字文本卡片，再按依次贴出历史图片和最近截图 |
+| 管理贴图 | 默认独立浮动窗口支持跨屏拖动，滚轮缩放，<kbd>0</kbd> 还原，<kbd>E</kbd> 重新编辑，<kbd>Esc</kbd> 关闭当前贴图，<kbd>Ctrl</kbd> + <kbd>&#96;</kbd> 关闭全部 |
 | 减少重复操作 | 运行 `babry --daemon`，左击托盘图标直接截图，右击打开菜单。[登录时自动启动](docs/guide.md#常驻后台加速唤起) |
 
 <details>
@@ -105,16 +105,16 @@ tar -xzf babry-amd64-linux-v7.0.1.tar.gz &&
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/images/workbench/home.png" alt="浅色截图工作台，含区域截图、全屏截图、打开图片和剪贴板贴图"></td>
-    <td width="50%"><img src="docs/images/workbench/home-dark.png" alt="深色截图工作台"></td>
+    <td width="50%"><img src="docs/images/workbench/home.png" alt="浅色单色 Material 3 截图工作台，含区域截图、全屏截图、打开图片和剪贴板贴图"></td>
+    <td width="50%"><img src="docs/images/workbench/home-dark.png" alt="深色单色 Material 3 截图工作台"></td>
   </tr>
   <tr>
-    <td><img src="docs/images/workbench/capture.png" alt="截图与贴图设置，包含选区遮罩、保存位置、贴图顺序和文字行数"></td>
+    <td><img src="docs/images/workbench/capture.png" alt="截图与贴图设置，包含多屏悬停切换、选区遮罩、保存位置、浮动窗口贴图和文字行数"></td>
     <td><img src="docs/images/workbench/shortcuts-dark.png" alt="深色快捷键设置，分别列出全局和编辑器快捷键"></td>
   </tr>
 </table>
 
-运行 `babry --settings` 打开设置。默认悬停时只显示选框和尺寸，拖动、微调或确认后才压暗周围。可在「截图与贴图」切换此效果、调整保存位置，或把文字贴图的预览上限从默认 8 行改为 3 行或 16 行。原文保留在剪贴板中。
+运行 `babry --settings` 打开单色 Material 3 设置界面。默认悬停时只显示选框和尺寸，拖动、微调或确认后才压暗周围；多显示器下默认并发截屏并跟随指针切换焦点。可在「截图与贴图」切换多屏联动、选区遮罩、保存位置、独立浮动窗口贴图（支持跨屏拖动与 niri 窗口控制），或把白底黑字文字贴图的预览上限从默认 8 行改为 3 行或 16 行（原文保留在剪贴板中）。
 
 点击「保存更改」将偏好写入 [config.toml](docs/config.example.toml)。OCR 安装和删除会立即操作磁盘。删除内置引擎会清理对应的模型、运行库和缓存。
 
