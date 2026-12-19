@@ -148,6 +148,13 @@ pub fn niri_move_window_to_monitor(id: u64, output: &str) -> Result<(), String> 
     Ok(())
 }
 
+pub fn niri_focus_monitor(output: &str) -> Result<(), String> {
+    niri_request(&serde_json::json!({
+        "Action": { "FocusMonitor": { "output": output } }
+    }))?;
+    Ok(())
+}
+
 pub fn niri_set_window_size(id: u64, width: i32, height: i32) -> Result<(), String> {
     niri_request(&serde_json::json!({
         "Action": { "SetWindowWidth": { "id": id, "change": { "SetFixed": width } } }

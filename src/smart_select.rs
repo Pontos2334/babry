@@ -383,6 +383,10 @@ impl Cursor {
             .map(|i| (i + 1, n))
     }
 
+    pub fn anchor(&self) -> Option<(f32, f32)> {
+        self.anchor
+    }
+
     pub fn candidates_changed(&mut self) {
         self.path.clear();
         if !self.manual {

@@ -271,6 +271,90 @@ impl LiveTrim {
     }
 }
 
+/// 键盘微调模式：Vim 风格的模式切换，也可随时用 Ctrl / Ctrl+Shift 临时覆写。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeyMode {
+    #[default]
+    Move,
+    Expand,
+    Shrink,
+    Window,
+}
+
+const KEY_STEPS: [u16; 3] = [1, 10, 50];
+const DEFAULT_KEY_STEP_IDX: usize = 1; // 默认 10px，长按移动/缩放手感适中
+const NUDGE_JITTER_PX: f64 = 16.0;
+
+fn rect_iou(a: RectPx, b: RectPx) -> f64 {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    if x1 <= x0 || y1 <= y0 {
+        return 0.0;
+    }
+    let inter = f64::from((x1 - x0) as u32) * f64::from((y1 - y0) as u32);
+    let union = f64::from(a.width) * f64::from(a.height)
+        + f64::from(b.width) * f64::from(b.height)
+        - inter;
+    if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+fn rect_encloses(outer: RectPx, inner: RectPx) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && outer.right() >= inner.right()
+        && outer.bottom() >= inner.bottom()
+}
+
+fn pick_window_in_direction(
+    current: RectPx,
+    candidates: &[RectPx],
+    dir: Direction,
+) -> Option<RectPx> {
+    let cx = f64::from(current.x) + f64::from(current.width) * 0.5;
+    let cy = f64::from(current.y) + f64::from(current.height) * 0.5;
+    let overlap_1d = |a0: i32, a1: i32, b0: i32, b1: i32| a1.min(b1) - a0.max(b0) > 0;
+    candidates
+        .iter()
+        .copied()
+        .filter(|&r| r != current && rect_iou(r, current) < 0.85 && !rect_encloses(r, current))
+        .filter_map(|r| {
+            let tx = f64::from(r.x) + f64::from(r.width) * 0.5;
+            let ty = f64::from(r.y) + f64::from(r.height) * 0.5;
+            let dx = tx - cx;
+            let dy = ty - cy;
+            let (primary, cross, aligned) = match dir {
+                Direction::Left if dx < -1.0 => (
+                    -dx,
+                    dy.abs(),
+                    overlap_1d(current.y, current.bottom(), r.y, r.bottom()),
+                ),
+                Direction::Right if dx > 1.0 => (
+                    dx,
+                    dy.abs(),
+                    overlap_1d(current.y, current.bottom(), r.y, r.bottom()),
+                ),
+                Direction::Up if dy < -1.0 => (
+                    -dy,
+                    dx.abs(),
+                    overlap_1d(current.x, current.right(), r.x, r.right()),
+                ),
+                Direction::Down if dy > 1.0 => (
+                    dy,
+                    dx.abs(),
+                    overlap_1d(current.x, current.right(), r.x, r.right()),
+                ),
+                _ => return None,
+            };
+            let tier = if aligned { 0 } else { 1 };
+            let score = primary + cross * 1.5;
+            Some((tier, score.round() as i64, r))
+        })
+        .min_by_key(|&(tier, score, _)| (tier, score))
+        .map(|(_, _, r)| r)
+}
+
 pub struct Core {
     pub source: Arc<ShmImage>,
     /// 屏幕物理尺寸（截图模式下等于图像尺寸）。
@@ -296,6 +380,9 @@ pub struct Core {
     pub hover: smart_select::Cursor,
     /// 键盘微调时的指针锚点，避免手抖马上触发重新吸附。
     nudge_anchor: Option<(f64, f64)>,
+    key_mode: KeyMode,
+    key_step_idx: usize,
+    fullscreen_restore: Option<RectPx>,
     pub ui: native_ui::EditorUi,
     pub fonts: Fonts,
     pub marks: Vec<Mark>,
@@ -386,6 +473,9 @@ impl Core {
             pending_motion: None,
             hover: smart_select::Cursor::default(),
             nudge_anchor: None,
+            key_mode: KeyMode::Move,
+            key_step_idx: DEFAULT_KEY_STEP_IDX,
+            fullscreen_restore: None,
             ui: {
                 let mut ui = native_ui::EditorUi::with_tools(init.settings.tools);
                 ui.editing = init.direct_edit || init.canvas;
@@ -487,6 +577,8 @@ impl Core {
         self.pending_motion = None;
         self.hover = Default::default();
         self.nudge_anchor = None;
+        self.key_mode = KeyMode::Move;
+        self.fullscreen_restore = None;
         self.ui.editing = false;
         self.ui.toolbar_position = None;
         self.ui.menu = None;
@@ -708,7 +800,7 @@ impl Core {
         let previous = self.ui.pointer;
         self.ui.pointer = position;
         if let Some((x, y)) = self.nudge_anchor {
-            if (x - position.0).hypot(y - position.1) <= 2. {
+            if (x - position.0).hypot(y - position.1) <= NUDGE_JITTER_PX {
                 return;
             }
             self.nudge_anchor = None;
@@ -1361,6 +1453,10 @@ impl Core {
 
     fn confirm_selection(&mut self) {
         self.nudge_anchor = None;
+        if self.key_mode == KeyMode::Window {
+            self.key_mode = KeyMode::Move;
+        }
+        self.fullscreen_restore = None;
         if let Some(path) = self.capture_to.clone() {
             let result = self.start_export(Destination::File(path));
             self.report(result);
@@ -2280,17 +2376,46 @@ impl Core {
 
     /// 两种渲染后端使用同一尺寸、窗口类型和滚轮层级。
     pub fn selection_label(&self) -> Option<(String, bool)> {
-        if self.canvas
-            || (self.ui.editing
-                && self.nudge_anchor.is_none()
-                && !matches!(self.pointer_drag, Some(PointerDrag::Resize { .. })))
+        if self.canvas {
+            return None;
+        }
+        let modal_active =
+            self.key_mode != KeyMode::Move || self.key_step_idx != DEFAULT_KEY_STEP_IDX;
+        let can_show_modal = modal_active && self.ui.tool == 0 && self.picked.is_none();
+        if self.ui.editing
+            && self.nudge_anchor.is_none()
+            && !can_show_modal
+            && !matches!(self.pointer_drag, Some(PointerDrag::Resize { .. }))
         {
             return None;
         }
         let r = self.selection;
         let dims = format!("{} × {}", r.width, r.height);
-        if self.pointer_drag.is_some() || self.nudge_anchor.is_some() {
+        if self.pointer_drag.is_some() {
             return Some((dims, false));
+        }
+        if self.key_mode == KeyMode::Window && !self.ui.editing {
+            let windows = self.window_candidates();
+            let pos = format!("({}, {})", r.x, r.y);
+            let idx = windows
+                .iter()
+                .position(|&w| w == r || rect_iou(w, r) >= 0.85)
+                .map(|i| format!(" {}/{}", i + 1, windows.len()))
+                .unwrap_or_default();
+            return Some((
+                format!("{dims}  ·  {pos}  ·  切窗{idx}"),
+                self.snapped,
+            ));
+        }
+        if self.nudge_anchor.is_some() || can_show_modal {
+            let mode_name = match self.key_mode {
+                KeyMode::Move | KeyMode::Window => "移动",
+                KeyMode::Expand => "扩边",
+                KeyMode::Shrink => "缩边",
+            };
+            let pos = format!("({}, {})", r.x, r.y);
+            let step = self.current_step();
+            return Some((format!("{dims}  ·  {pos}  ·  {mode_name} {step}px"), false));
         }
         let level = self.hover.level(r);
         if !self.snapped && level.is_none() {
@@ -2311,37 +2436,236 @@ impl Core {
         Some((text, true))
     }
 
-    fn nudge_key(&mut self, direction: Direction) {
-        let op = match (self.ctrl, self.shift) {
-            (false, _) => Operation::Move,
-            (true, false) => Operation::Expand,
-            (true, true) => Operation::Shrink,
+    fn current_step(&self) -> u16 {
+        KEY_STEPS[self.key_step_idx]
+    }
+
+    fn effective_step(&self) -> u16 {
+        let step = self.current_step();
+        if self.alt {
+            if step > 1 { 1 } else { 10 }
+        } else {
+            step
+        }
+    }
+
+    fn can_keyboard_adjust(&self) -> bool {
+        !self.exit
+            && !self.capturing
+            && self.selection.width > 0
+            && self.selection.height > 0
+            && self.pointer_drag.is_none()
+            && self.ui.menu.is_none()
+            && self.ui.tool == 0
+            && self.picked.is_none()
+            && !self.ui.picker.sampling
+            && self.ocr_pending.is_none()
+            && self.export_pending.is_none()
+            && self.ui.ocr_result.is_none()
+            && !self.text_editing
+            && self.ui.number_input.is_none()
+            && self.ui.picker.input.is_none()
+    }
+
+    fn window_candidates(&self) -> Vec<RectPx> {
+        let bounds = self.bounds();
+        let mut seeds: Vec<&smart_select::Candidate> = self
+            .candidates
+            .iter()
+            .filter(|c| c.seed && c.rect.width > 0 && c.rect.height > 0)
+            .collect();
+        // 同一窗口的内/外框种子会成对出现，先保留 quality 更高的首选矩形再按空间排序。
+        seeds.sort_by(|a, b| b.quality.total_cmp(&a.quality));
+        let mut out: Vec<RectPx> = Vec::new();
+        for c in seeds {
+            let r = c.rect.clamp_to(bounds);
+            if r == bounds || out.iter().any(|&w| w == r || rect_iou(w, r) >= 0.85) {
+                continue;
+            }
+            out.push(r);
+        }
+        out.sort_by_key(|r| (r.x, r.y, r.width, r.height));
+        out
+    }
+
+    fn apply_keyboard_selection(&mut self, next: RectPx, snapped: bool) {
+        self.hovered = true;
+        self.pending_motion = None;
+        self.selection = next;
+        self.snapped = snapped;
+        self.nudge_anchor = Some(self.ui.pointer);
+        self.dirty = true;
+    }
+
+    fn jump_window_dir(&mut self, direction: Direction) {
+        if !self.can_keyboard_adjust() || self.canvas || self.ui.editing {
+            return;
+        }
+        self.poll_candidates();
+        let windows = self.window_candidates();
+        if let Some(next) = pick_window_in_direction(self.selection, &windows, direction) {
+            self.fullscreen_restore = None;
+            self.hover = Default::default();
+            self.apply_keyboard_selection(next, true);
+        }
+    }
+
+    fn cycle_window(&mut self, delta: isize) {
+        if !self.can_keyboard_adjust() || self.canvas || self.ui.editing {
+            return;
+        }
+        self.poll_candidates();
+        let windows = self.window_candidates();
+        if windows.is_empty() {
+            return;
+        }
+        let current = windows
+            .iter()
+            .position(|&w| w == self.selection || rect_iou(w, self.selection) >= 0.85);
+        let next_idx = match current {
+            Some(i) => (i as isize + delta).rem_euclid(windows.len() as isize) as usize,
+            None if delta >= 0 => 0,
+            None => windows.len() - 1,
         };
-        let pixels = if self.shift && !self.ctrl { 10 } else { 1 };
+        self.fullscreen_restore = None;
+        self.hover = Default::default();
+        self.apply_keyboard_selection(windows[next_idx], true);
+    }
+
+    fn selection_center(&self) -> (f32, f32) {
+        (
+            (f64::from(self.selection.x) + f64::from(self.selection.width) * 0.5) as f32,
+            (f64::from(self.selection.y) + f64::from(self.selection.height) * 0.5) as f32,
+        )
+    }
+
+    fn step_selection_level(&mut self, delta: i32) {
+        if !self.can_keyboard_adjust() || self.canvas || self.ui.editing {
+            return;
+        }
+        self.poll_candidates();
+        // 复用已有层级路径的锚点，避免放大到窗口/全屏后重算中心点丢失原路径，
+        // 导致 Ctrl+i / Shift+Tab 无法沿原路缩回。
+        let point = if self.hover.level(self.selection).is_some() {
+            self.hover
+                .anchor()
+                .unwrap_or_else(|| self.selection_center())
+        } else {
+            self.selection_center()
+        };
+        let next = self.hover.step(
+            &self.candidates,
+            point,
+            self.selection,
+            self.bounds(),
+            delta,
+        );
+        if next != self.selection {
+            self.fullscreen_restore = None;
+            self.apply_keyboard_selection(next, next != self.bounds());
+        }
+    }
+
+    fn toggle_fullscreen_selection(&mut self) {
+        if !self.can_keyboard_adjust() || self.canvas || self.ui.editing {
+            return;
+        }
+        let bounds = self.bounds();
+        if self.selection == bounds {
+            if let Some(prev) = self.fullscreen_restore.take() {
+                let restored = prev.clamp_to(bounds);
+                if restored.width > 0 && restored.height > 0 {
+                    self.hover = Default::default();
+                    self.apply_keyboard_selection(restored, restored != bounds);
+                }
+            }
+        } else {
+            self.fullscreen_restore = Some(self.selection);
+            self.hover = Default::default();
+            self.apply_keyboard_selection(bounds, false);
+        }
+    }
+
+    fn shift_step_idx(&mut self, delta: isize) {
+        if !self.can_keyboard_adjust() || self.canvas {
+            return;
+        }
+        let next = (self.key_step_idx as isize + delta).clamp(0, KEY_STEPS.len() as isize - 1);
+        self.key_step_idx = next as usize;
+        self.dirty = true;
+    }
+
+    fn set_key_mode(&mut self, mode: KeyMode, toggle: bool) {
+        if !self.can_keyboard_adjust() || self.canvas {
+            return;
+        }
+        if mode == KeyMode::Window && self.ui.editing {
+            return;
+        }
+        self.key_mode = if toggle && self.key_mode == mode {
+            KeyMode::Move
+        } else {
+            mode
+        };
+        self.dirty = true;
+    }
+
+    fn directional_key(&mut self, direction: Direction) {
+        // 长图画布仍保留 Ctrl / Ctrl+Shift + 上下裁剪上下边界。
+        if self.canvas {
+            if self.ctrl && matches!(direction, Direction::Up | Direction::Down) {
+                self.nudge(Nudge {
+                    op: if self.shift {
+                        Operation::Shrink
+                    } else {
+                        Operation::Expand
+                    },
+                    direction,
+                    pixels: self.effective_step(),
+                });
+            }
+            return;
+        }
+        // Ctrl+hjkl / Ctrl+方向键（选区阶段）直接切换窗口候选。
+        if self.ctrl {
+            if !self.ui.editing {
+                self.jump_window_dir(direction);
+            }
+            return;
+        }
+        if self.key_mode == KeyMode::Window && !self.ui.editing && !self.shift {
+            self.jump_window_dir(direction);
+            return;
+        }
+        self.nudge_key(direction);
+    }
+
+    fn nudge_key(&mut self, direction: Direction) {
+        // Shift+hjkl / Shift+方向键：以右下角为动点调整宽高（l 宽 / h 窄 / j 高 / k 矮）。
+        let (op, dir) = if self.shift {
+            match direction {
+                Direction::Right => (Operation::Expand, Direction::Right),
+                Direction::Left => (Operation::Shrink, Direction::Right),
+                Direction::Down => (Operation::Expand, Direction::Down),
+                Direction::Up => (Operation::Shrink, Direction::Down),
+            }
+        } else {
+            let op = match self.key_mode {
+                KeyMode::Move | KeyMode::Window => Operation::Move,
+                KeyMode::Expand => Operation::Expand,
+                KeyMode::Shrink => Operation::Shrink,
+            };
+            (op, direction)
+        };
         self.nudge(Nudge {
             op,
-            direction,
-            pixels,
+            direction: dir,
+            pixels: self.effective_step(),
         });
     }
 
     pub fn nudge(&mut self, adjustment: Nudge) -> bool {
-        if self.exit
-            || self.capturing
-            || self.selection.width == 0
-            || self.selection.height == 0
-            || self.pointer_drag.is_some()
-            || self.ui.menu.is_some()
-            || self.ui.tool != 0
-            || self.picked.is_some()
-            || self.ui.picker.sampling
-            || self.ocr_pending.is_some()
-            || self.export_pending.is_some()
-            || self.ui.ocr_result.is_some()
-            || self.text_editing
-            || self.ui.number_input.is_some()
-            || self.ui.picker.input.is_some()
-        {
+        if !self.can_keyboard_adjust() {
             return false;
         }
         if self.canvas {
@@ -2525,14 +2849,52 @@ impl Core {
                     self.damage(bounds);
                 } else if self.ui.tool != 0 {
                     self.ui.tool = 0;
+                } else if self.key_mode != KeyMode::Move {
+                    self.key_mode = KeyMode::Move;
                 } else {
                     self.exit = true;
                 }
             }
-            Keysym::Left => self.nudge_key(Direction::Left),
-            Keysym::Right => self.nudge_key(Direction::Right),
-            Keysym::Up => self.nudge_key(Direction::Up),
-            Keysym::Down => self.nudge_key(Direction::Down),
+            Keysym::Left => self.directional_key(Direction::Left),
+            Keysym::Right => self.directional_key(Direction::Right),
+            Keysym::Up => self.directional_key(Direction::Up),
+            Keysym::Down => self.directional_key(Direction::Down),
+            Keysym::h | Keysym::H if !self.logo => self.directional_key(Direction::Left),
+            Keysym::j | Keysym::J if !self.logo => self.directional_key(Direction::Down),
+            Keysym::k | Keysym::K if !self.logo => self.directional_key(Direction::Up),
+            Keysym::l | Keysym::L if !self.logo => self.directional_key(Direction::Right),
+            Keysym::q if !ctrl && !self.alt && !self.logo && !shift => {
+                self.exit = true;
+            }
+            Keysym::u | Keysym::U if ctrl && !self.logo => self.step_selection_level(1),
+            Keysym::i | Keysym::I if ctrl && !self.logo => self.step_selection_level(-1),
+            Keysym::m | Keysym::M if !ctrl && !self.alt && !self.logo => {
+                self.set_key_mode(KeyMode::Move, false);
+            }
+            Keysym::r if !ctrl && !self.alt && !self.logo && !shift => {
+                self.set_key_mode(KeyMode::Expand, true);
+            }
+            Keysym::R | Keysym::r if !ctrl && !self.alt && !self.logo => {
+                self.set_key_mode(KeyMode::Shrink, true);
+            }
+            Keysym::w | Keysym::W if !ctrl && !self.alt && !self.logo => {
+                self.set_key_mode(KeyMode::Window, true);
+            }
+            Keysym::n if !ctrl && !self.alt && !self.logo && !shift => self.cycle_window(1),
+            Keysym::N | Keysym::p | Keysym::P if !ctrl && !self.alt && !self.logo => {
+                self.cycle_window(-1);
+            }
+            Keysym::f if !ctrl && !self.alt && !self.logo && !shift => {
+                self.toggle_fullscreen_selection();
+            }
+            Keysym::bracketleft if !ctrl && !self.alt && !self.logo => self.shift_step_idx(-1),
+            Keysym::bracketright if !ctrl && !self.alt && !self.logo => self.shift_step_idx(1),
+            Keysym::Tab if !ctrl && !self.alt && !self.logo => {
+                self.step_selection_level(if shift { -1 } else { 1 });
+            }
+            Keysym::ISO_Left_Tab if !ctrl && !self.alt && !self.logo => {
+                self.step_selection_level(-1);
+            }
             Keysym::z | Keysym::Z if ctrl && shift => self.redo(),
             Keysym::z | Keysym::Z if ctrl => self.undo(),
             Keysym::y | Keysym::Y if ctrl => self.redo(),
@@ -3045,8 +3407,10 @@ mod tests {
         let (mut core, tx, _signal) = setup();
         core.pointer_enter((100., 100.));
         core.selection = RectPx::new(32, 30, 120, 60);
+        // 默认 10px 步长；Alt 临时切为 1px 精调。
+        core.alt = true;
         core.key(Keysym::Left, None);
-        core.shift = true;
+        core.alt = false;
         core.key(Keysym::Down, None);
         tx.send(windows()).unwrap();
         core.poll_candidates();
@@ -3055,17 +3419,20 @@ mod tests {
         assert!(core.show_selection_mask());
         assert_eq!(
             core.selection_label(),
-            Some(("120 × 60".to_string(), false))
+            Some(("120 × 60  ·  (31, 40)  ·  移动 10px".to_string(), false))
         );
-        core.ctrl = true;
+        // Shift+hjkl / Shift+方向键调整大小（默认 10px；Alt 为 1px）。
+        core.shift = true;
+        core.alt = true;
         core.key(Keysym::Up, None);
-        core.shift = false;
         core.key(Keysym::Right, None);
-        assert_eq!(core.selection, RectPx::new(31, 41, 121, 59));
+        core.alt = false;
+        core.shift = false;
+        assert_eq!(core.selection, RectPx::new(31, 40, 121, 59));
         core.key(Keysym::Return, None);
         assert!(core.selection_label().is_none());
         core.key(Keysym::Left, None);
-        assert_eq!(core.selection, RectPx::new(30, 41, 122, 59));
+        assert_eq!(core.selection, RectPx::new(21, 40, 121, 59));
         assert!(core.selection_label().is_some());
         core.pointer_motion((120., 120.));
         assert!(core.selection_label().is_none());
@@ -3075,20 +3442,23 @@ mod tests {
     fn adjustment_stays_in_bounds_and_respects_active_tools() {
         let (mut core, _, _) = setup();
         core.ui.editing = true;
-        core.ctrl = true;
         core.selection = core.bounds();
-        for key in [Keysym::Left, Keysym::Right, Keysym::Up, Keysym::Down] {
-            core.key(key, None);
-        }
-        assert_eq!(core.selection, core.bounds());
-        let pixel = RectPx::new(999, 599, 1, 1);
-        core.selection = pixel;
         core.shift = true;
         for key in [Keysym::Left, Keysym::Right, Keysym::Up, Keysym::Down] {
             core.key(key, None);
         }
+        core.shift = false;
+        assert!(core.selection.width >= 1 && core.selection.height >= 1);
+        let pixel = RectPx::new(999, 599, 1, 1);
+        core.selection = pixel;
+        core.shift = true;
+        core.key(Keysym::Left, None);
+        core.key(Keysym::Up, None);
         assert_eq!(core.selection, pixel);
-        core.ctrl = false;
+        core.shift = false;
+        core.key(Keysym::Right, None);
+        core.key(Keysym::Down, None);
+        assert_eq!(core.selection, pixel);
         core.ui.tool = marks::PEN;
         core.key(Keysym::Left, None);
         core.ui.tool = 0;
@@ -3101,13 +3471,239 @@ mod tests {
     fn click_confirms_a_single_pixel_after_keyboard_adjustment() {
         let (mut core, _, _) = setup();
         core.selection = RectPx::new(10, 10, 2, 1);
-        core.ctrl = true;
         core.shift = true;
-        core.key(Keysym::Right, None);
+        core.alt = true;
+        core.key(Keysym::Left, None);
+        core.shift = false;
+        core.alt = false;
         core.handle_press((8., 8.));
         core.handle_release((8., 8.));
         assert!(core.ui.editing);
         assert_eq!(core.selection, RectPx::new(10, 10, 1, 1));
+    }
+
+    #[test]
+    fn vim_modes_steps_and_esc_hierarchy() {
+        let (mut core, _, _) = setup();
+        core.pointer_enter((100., 100.));
+        core.selection = RectPx::new(100, 100, 200, 150);
+
+        // 默认 10px 档；`[` 切到 1px，`]` 切到 10px / 50px。
+        core.key(Keysym::l, None);
+        assert_eq!(core.selection, RectPx::new(110, 100, 200, 150));
+        assert_eq!(
+            core.selection_label(),
+            Some(("200 × 150  ·  (110, 100)  ·  移动 10px".to_string(), false))
+        );
+
+        core.key(Keysym::bracketright, None); // 50px
+        core.key(Keysym::j, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 200, 150));
+        // Shift+h/l/j/k 调整宽高
+        core.shift = true;
+        core.key(Keysym::H, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 150, 150));
+        core.key(Keysym::L, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 200, 150));
+        core.key(Keysym::J, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 200, 200));
+        core.key(Keysym::K, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 200, 150));
+        core.shift = false;
+
+        // `r` toggles Expand mode, `R` switches to Shrink mode.
+        core.key(Keysym::bracketleft, None); // 10px
+        core.key(Keysym::r, None);
+        core.key(Keysym::l, None);
+        assert_eq!(core.selection, RectPx::new(110, 150, 210, 150));
+        assert!(core.selection_label().unwrap().0.contains("扩边 10px"));
+
+        core.shift = true;
+        core.key(Keysym::R, None);
+        core.shift = false;
+        core.key(Keysym::k, None);
+        assert_eq!(core.selection, RectPx::new(110, 160, 210, 140));
+        assert!(core.selection_label().unwrap().0.contains("缩边 10px"));
+
+        // First Esc exits Shrink mode back to Move without closing editor.
+        core.key(Keysym::Escape, None);
+        assert!(!core.exit);
+        assert_eq!(core.key_mode, KeyMode::Move);
+        // `q` exits editor directly.
+        core.key(Keysym::q, None);
+        assert!(core.exit);
+    }
+
+    #[test]
+    fn vim_window_switching_dedups_borders_and_jumps_directionally() {
+        let (mut core, tx, _signal) = setup();
+        // Three tiled windows: left, middle (with inner/outer pair), right, plus a lower window.
+        let left_win = RectPx::new(20, 40, 260, 240);
+        let mid_outer = RectPx::new(300, 36, 268, 248);
+        let mid_inner = RectPx::new(304, 40, 260, 240);
+        let right_win = RectPx::new(600, 40, 260, 240);
+        let bottom_win = RectPx::new(304, 320, 260, 220);
+        tx.send(vec![
+            Candidate {
+                rect: mid_outer,
+                quality: 0.94,
+                seed: true,
+                primary: true,
+                layer: 0,
+            },
+            Candidate {
+                rect: mid_inner,
+                quality: 0.88,
+                seed: true,
+                primary: false,
+                layer: 0,
+            },
+            Candidate {
+                rect: left_win,
+                quality: 0.94,
+                seed: true,
+                primary: false,
+                layer: 0,
+            },
+            Candidate {
+                rect: right_win,
+                quality: 0.94,
+                seed: true,
+                primary: false,
+                layer: 0,
+            },
+            Candidate {
+                rect: bottom_win,
+                quality: 0.94,
+                seed: true,
+                primary: false,
+                layer: 0,
+            },
+            // Sub-region inside middle window
+            Candidate {
+                rect: RectPx::new(340, 80, 120, 80),
+                quality: 0.9,
+                seed: false,
+                primary: false,
+                layer: 0,
+            },
+        ])
+        .unwrap();
+        core.poll_candidates();
+        core.pointer_enter((400., 150.));
+        core.selection = mid_outer;
+
+        // Deduplicated list: [left, mid_outer, bottom, right] (sorted by x, y).
+        assert_eq!(core.window_candidates().len(), 4);
+
+        // Ctrl+hjkl / Ctrl+方向键直接切换窗口候选，无需先按 w。
+        core.ctrl = true;
+        core.key(Keysym::l, None);
+        assert_eq!(core.selection, right_win);
+        core.key(Keysym::Left, None);
+        assert_eq!(core.selection, mid_outer);
+        core.key(Keysym::h, None);
+        assert_eq!(core.selection, left_win);
+        core.key(Keysym::l, None);
+        assert_eq!(core.selection, mid_outer);
+        core.key(Keysym::j, None);
+        assert_eq!(core.selection, bottom_win);
+        core.key(Keysym::k, None);
+        assert_eq!(core.selection, mid_outer);
+        core.ctrl = false;
+
+        // `w` 切窗模式依然可用。
+        core.key(Keysym::w, None);
+        assert_eq!(core.key_mode, KeyMode::Window);
+        core.key(Keysym::l, None);
+        assert_eq!(core.selection, right_win);
+        assert!(core.selection_label().unwrap().0.contains("切窗 4/4"));
+
+        // `n` / `p` cycle windows directly from Move mode.
+        core.key(Keysym::m, None);
+        core.selection = left_win;
+        core.key(Keysym::p, None);
+        assert_eq!(core.selection, right_win);
+        core.key(Keysym::n, None);
+        assert_eq!(core.selection, left_win);
+
+        // Sub-region jumping right skips its enclosing window.
+        core.selection = RectPx::new(340, 80, 120, 80);
+        core.ctrl = true;
+        core.key(Keysym::l, None);
+        core.ctrl = false;
+        assert_eq!(core.selection, right_win);
+
+        // Confirming selection leaves Window mode.
+        core.key(Keysym::w, None);
+        core.key(Keysym::Return, None);
+        assert!(core.ui.editing);
+        assert_eq!(core.key_mode, KeyMode::Move);
+    }
+
+    #[test]
+    fn tab_hierarchy_fullscreen_toggle_and_jitter_guard() {
+        let (mut core, tx, _signal) = setup();
+        // child 偏在窗口左上角，win 偏在屏幕左侧，确保放大后新选区中心都不落在原选区内。
+        let win = RectPx::new(20, 20, 360, 280);
+        let child = RectPx::new(40, 40, 100, 60);
+        tx.send(vec![
+            Candidate {
+                rect: win,
+                quality: 0.94,
+                seed: true,
+                primary: true,
+                layer: 0,
+            },
+            Candidate {
+                rect: child,
+                quality: 0.9,
+                seed: false,
+                primary: false,
+                layer: 0,
+            },
+        ])
+        .unwrap();
+        core.poll_candidates();
+        // Mouse sits outside selection; Tab and Ctrl+u/i step along the original anchor.
+        core.pointer_enter((700., 400.));
+        core.selection = child;
+        core.key(Keysym::Tab, None);
+        assert_eq!(core.selection, win);
+        core.key(Keysym::Tab, None);
+        assert_eq!(core.selection, core.bounds());
+        core.key(Keysym::ISO_Left_Tab, None);
+        assert_eq!(core.selection, win);
+        core.key(Keysym::ISO_Left_Tab, None);
+        assert_eq!(core.selection, child);
+        core.ctrl = true;
+        core.key(Keysym::u, None);
+        assert_eq!(core.selection, win);
+        core.key(Keysym::u, None);
+        assert_eq!(core.selection, core.bounds());
+        core.key(Keysym::i, None);
+        assert_eq!(core.selection, win);
+        core.key(Keysym::i, None);
+        assert_eq!(core.selection, child);
+        core.ctrl = false;
+
+        // Small mouse jitter (<= 16px) does not wipe out keyboard selection.
+        core.pointer_motion((710., 405.));
+        assert_eq!(core.selection, child);
+
+        // `f` toggles fullscreen and restores prior selection.
+        core.key(Keysym::f, None);
+        assert_eq!(core.selection, core.bounds());
+        core.key(Keysym::f, None);
+        assert_eq!(core.selection, child);
+
+        // Tool active blocks Vim mode keys.
+        core.ui.editing = true;
+        core.ui.tool = marks::PEN;
+        core.key(Keysym::r, None);
+        assert_eq!(core.key_mode, KeyMode::Move);
+        core.key(Keysym::bracketright, None);
+        assert_eq!(core.key_step_idx, DEFAULT_KEY_STEP_IDX);
     }
 
     #[test]

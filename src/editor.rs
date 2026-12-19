@@ -41,7 +41,7 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers, RepeatInfo},
         pointer::{
             PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
         },
@@ -172,13 +172,100 @@ pub struct NativeEditor {
     ime_layer: bool,
     ime_pending: (Option<String>, Option<String>),
     modifiers: Modifiers,
-    /// 部分虚拟键盘只发送修饰键按键而不更新修饰状态，单独跟踪按下状态。
-    held: (bool, bool),
+    /// 部分虚拟键盘只发送修饰键按键而不更新修饰状态，单独跟踪按下状态（Ctrl, Shift, Alt）。
+    held: (bool, bool, bool),
+    /// 客户端按键长按连发状态（Wayland 下由合成器下发 RepeatInfo，客户端定时触发）。
+    repeat_info: RepeatInfo,
+    repeat_state: Option<RepeatState>,
     configured: bool,
     frame_pending: bool,
     frame_requested: Instant,
     started: Instant,
     presented: bool,
+}
+
+struct RepeatState {
+    raw_code: u32,
+    keysym: Keysym,
+    utf8: Option<String>,
+    next_at: Instant,
+}
+
+fn pick_output_in_direction(outputs: &[RectPx], current_idx: usize, dir: (i32, i32)) -> Option<usize> {
+    let current = *outputs.get(current_idx)?;
+    let cx = f64::from(current.x) + f64::from(current.width) * 0.5;
+    let cy = f64::from(current.y) + f64::from(current.height) * 0.5;
+    let overlap_1d = |a0: i32, a1: i32, b0: i32, b1: i32| a1.min(b1) - a0.max(b0);
+    outputs
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| i != current_idx)
+        .filter_map(|(i, r)| {
+            let tx = f64::from(r.x) + f64::from(r.width) * 0.5;
+            let ty = f64::from(r.y) + f64::from(r.height) * 0.5;
+            let dx = tx - cx;
+            let dy = ty - cy;
+            let (primary, cross, overlap) = match dir {
+                (-1, 0) if dx < -1.0 => (-dx, dy.abs(), overlap_1d(current.y, current.bottom(), r.y, r.bottom())),
+                (1, 0) if dx > 1.0 => (dx, dy.abs(), overlap_1d(current.y, current.bottom(), r.y, r.bottom())),
+                (0, -1) if dy < -1.0 => (-dy, dx.abs(), overlap_1d(current.x, current.right(), r.x, r.right())),
+                (0, 1) if dy > 1.0 => (dy, dx.abs(), overlap_1d(current.x, current.right(), r.x, r.right())),
+                _ => return None,
+            };
+            let tier = if overlap > 0 { 0 } else { 1 };
+            let score = primary + cross * 1.5;
+            Some((tier, score.round() as i64, -overlap, i))
+        })
+        .min_by_key(|&(tier, score, neg_overlap, _)| (tier, score, neg_overlap))
+        .map(|(_, _, _, i)| i)
+}
+
+fn is_modifier_key(keysym: Keysym) -> bool {
+    matches!(
+        keysym,
+        Keysym::Control_L
+            | Keysym::Control_R
+            | Keysym::Shift_L
+            | Keysym::Shift_R
+            | Keysym::Alt_L
+            | Keysym::Alt_R
+            | Keysym::Super_L
+            | Keysym::Super_R
+            | Keysym::Meta_L
+            | Keysym::Meta_R
+            | Keysym::Hyper_L
+            | Keysym::Hyper_R
+            | Keysym::ISO_Level3_Shift
+            | Keysym::Caps_Lock
+            | Keysym::Num_Lock
+            | Keysym::Scroll_Lock
+    )
+}
+
+fn is_repeatable_editor_key(keysym: Keysym) -> bool {
+    matches!(
+        keysym,
+        Keysym::Left
+            | Keysym::Right
+            | Keysym::Up
+            | Keysym::Down
+            | Keysym::h
+            | Keysym::H
+            | Keysym::j
+            | Keysym::J
+            | Keysym::k
+            | Keysym::K
+            | Keysym::l
+            | Keysym::L
+            | Keysym::n
+            | Keysym::N
+            | Keysym::p
+            | Keysym::P
+            | Keysym::bracketleft
+            | Keysym::bracketright
+            | Keysym::BackSpace
+            | Keysym::Delete
+    )
 }
 
 struct BrushCursor {
@@ -414,7 +501,12 @@ impl NativeEditor {
             ime_layer: false,
             ime_pending: (None, None),
             modifiers: Modifiers::default(),
-            held: (false, false),
+            held: (false, false, false),
+            repeat_info: RepeatInfo::Repeat {
+                rate: std::num::NonZeroU32::new(30).unwrap(),
+                delay: 250,
+            },
+            repeat_state: None,
             configured: false,
             frame_pending: false,
             frame_requested: Instant::now(),
@@ -422,7 +514,7 @@ impl NativeEditor {
             presented: false,
         };
         while !editor.core.exit {
-            let deadline = if editor.capture.is_some() {
+            let mut deadline = if editor.capture.is_some() {
                 Some(Instant::now() + Duration::from_millis(100))
             } else if editor
                 .core
@@ -435,6 +527,9 @@ impl NativeEditor {
             } else {
                 None
             };
+            if let Some(repeat_at) = editor.repeat_state.as_ref().map(|r| r.next_at) {
+                deadline = Some(deadline.map_or(repeat_at, |d| d.min(repeat_at)));
+            }
             let wake = editor
                 .core
                 .job_fd()
@@ -458,6 +553,7 @@ impl NativeEditor {
                     babry::nudge::Action::Pin => editor.core.pin_selection(),
                 });
             }
+            editor.poll_repeat();
             editor.poll_longshot(&qh);
             editor.draw(&qh)?;
         }
@@ -527,24 +623,6 @@ impl NativeEditor {
             let (compositor, subcompositor, viewporter) = scene.destroy();
             self.parts = Some((compositor, subcompositor, viewporter));
         }
-        // 旧屏立刻恢复无遮罩的静态截图，不保留残余选区框或工具栏。
-        {
-            let old = &mut self.screens[prev];
-            if self.ime_layer {
-                old.layer.set_layer(Layer::Overlay);
-                self.ime_layer = false;
-            }
-            old.layer
-                .set_keyboard_interactivity(KeyboardInteractivity::None);
-            old.viewport
-                .set_destination(old.logical.0 as i32, old.logical.1 as i32);
-            if let Some(buf) = &old.backdrop_buffer {
-                let surface = old.layer.wl_surface();
-                surface.attach(Some(buf), 0, 0);
-                surface.damage_buffer(0, 0, old.source.width() as i32, old.source.height() as i32);
-            }
-            old.layer.commit();
-        }
         let (source, logical, output_name, info, selection, ready, pending) = {
             let screen = &mut self.screens[next];
             let full = RectPx::new(0, 0, screen.source.width(), screen.source.height());
@@ -592,15 +670,41 @@ impl NativeEditor {
         }
         self.active = next;
         self.output_info = info;
+        self.repeat_state = None;
         self.configured = false;
         self.frame_pending = false;
+        // 先提交目标屏的 Exclusive 状态并通知 niri 切换焦点显示器，再释放旧屏的独占，
+        // 避免 niri 在旧屏变为 None 时把键盘焦点丢给底层窗口导致无法切回或退出。
         self.screens[next]
             .layer
             .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        self.screens[next].layer.commit();
         if self.screens[next].configured {
             self.activate_scene(connection, qh);
-        } else {
-            self.screens[next].layer.commit();
+        }
+        let _ = connection.flush();
+        if Backend::detect() == Ok(Backend::Niri)
+            && let Some(name) = self.screens[next].output_name.as_deref()
+        {
+            let _ = compositor::niri_focus_monitor(name);
+        }
+        // 旧屏恢复无遮罩的静态截图，不保留残余选区框或工具栏。
+        {
+            let old = &mut self.screens[prev];
+            if self.ime_layer {
+                old.layer.set_layer(Layer::Overlay);
+                self.ime_layer = false;
+            }
+            old.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            old.viewport
+                .set_destination(old.logical.0 as i32, old.logical.1 as i32);
+            if let Some(buf) = &old.backdrop_buffer {
+                let surface = old.layer.wl_surface();
+                surface.attach(Some(buf), 0, 0);
+                surface.damage_buffer(0, 0, old.source.width() as i32, old.source.height() as i32);
+            }
+            old.layer.commit();
         }
     }
 
@@ -1124,6 +1228,7 @@ impl SeatHandler for NativeEditor {
         }
         if capability == Capability::Keyboard {
             self.adjustment = None;
+            self.repeat_state = None;
             self.keyboard = None;
         }
     }
@@ -1150,20 +1255,30 @@ impl KeyboardHandler for NativeEditor {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        self.adjustment = None;
-        self.held = (false, false);
+        // 切屏时合成器可能先 enter 新屏再 leave 旧屏；忽略旧屏的 leave。
+        if *surface == *self.active_screen().layer.wl_surface() {
+            self.adjustment = None;
+            self.held = (false, false, false);
+            self.repeat_state = None;
+        }
     }
     fn press_key(
         &mut self,
-        _: &Connection,
+        connection: &Connection,
         qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
+        if self.try_switch_screen_key(&event, connection, qh) {
+            self.repeat_state = None;
+            let _ = self.draw(qh);
+            return;
+        }
+        self.arm_repeat(&event);
         self.key(event);
         let _ = self.draw(qh);
     }
@@ -1175,6 +1290,8 @@ impl KeyboardHandler for NativeEditor {
         _: u32,
         event: KeyEvent,
     ) {
+        // 若合成器本身已下发重复事件，则关闭客户端定时器避免双倍连发。
+        self.repeat_state = None;
         self.key(event);
         let _ = self.draw(qh);
     }
@@ -1186,12 +1303,32 @@ impl KeyboardHandler for NativeEditor {
         _: u32,
         event: KeyEvent,
     ) {
+        if self
+            .repeat_state
+            .as_ref()
+            .is_some_and(|r| r.raw_code == event.raw_code)
+        {
+            self.repeat_state = None;
+        }
         match event.keysym {
             Keysym::Control_L | Keysym::Control_R => self.held.0 = false,
             Keysym::Shift_L | Keysym::Shift_R => self.held.1 = false,
+            Keysym::Alt_L | Keysym::Alt_R => self.held.2 = false,
             _ => {}
         }
         self.sync_modifiers();
+    }
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        info: RepeatInfo,
+    ) {
+        self.repeat_info = info;
+        if matches!(info, RepeatInfo::Disable) {
+            self.repeat_state = None;
+        }
     }
     fn update_modifiers(
         &mut self,
@@ -1209,18 +1346,153 @@ impl KeyboardHandler for NativeEditor {
 }
 
 impl NativeEditor {
-    fn key(&mut self, event: KeyEvent) {
-        match event.keysym {
+    fn try_switch_screen_key(
+        &mut self,
+        event: &KeyEvent,
+        connection: &Connection,
+        qh: &QueueHandle<Self>,
+    ) -> bool {
+        self.track_modifier_press(event.keysym);
+        let (ctrl, shift, alt, logo) = (
+            self.core.ctrl,
+            self.core.shift,
+            self.core.alt,
+            self.core.logo,
+        );
+        let target: Option<usize> = match event.keysym {
+            Keysym::h | Keysym::H | Keysym::Left if ctrl && shift && !alt && !logo => {
+                self.output_in_direction((-1, 0))
+            }
+            Keysym::l | Keysym::L | Keysym::Right if ctrl && shift && !alt && !logo => {
+                self.output_in_direction((1, 0))
+            }
+            Keysym::k | Keysym::K | Keysym::Up if ctrl && shift && !alt && !logo => {
+                self.output_in_direction((0, -1))
+            }
+            Keysym::j | Keysym::J | Keysym::Down if ctrl && shift && !alt && !logo => {
+                self.output_in_direction((0, 1))
+            }
+            Keysym::Tab if ctrl && !alt && !logo => {
+                let delta: isize = if shift { -1 } else { 1 };
+                Some(
+                    (self.active as isize + delta).rem_euclid(self.screens.len() as isize) as usize,
+                )
+            }
+            Keysym::ISO_Left_Tab if ctrl && !alt && !logo => Some(
+                (self.active as isize - 1).rem_euclid(self.screens.len() as isize) as usize,
+            ),
+            Keysym::Page_Down if !ctrl && !alt && !logo => Some(
+                (self.active as isize + 1).rem_euclid(self.screens.len() as isize) as usize,
+            ),
+            Keysym::Page_Up if !ctrl && !alt && !logo => Some(
+                (self.active as isize - 1).rem_euclid(self.screens.len() as isize) as usize,
+            ),
+            _ => return false,
+        };
+        if !self.can_keyboard_switch_screen() {
+            return false;
+        }
+        if let Some(next) = target
+            && next != self.active
+        {
+            self.switch_screen(next, None, connection, qh);
+        }
+        true
+    }
+
+    fn output_in_direction(&self, dir: (i32, i32)) -> Option<usize> {
+        let rects: Vec<RectPx> = self
+            .screens
+            .iter()
+            .map(|s| match &s.info {
+                Some(info) => RectPx::new(info.x, info.y, info.width, info.height),
+                None => RectPx::new(0, 0, s.logical.0, s.logical.1),
+            })
+            .collect();
+        pick_output_in_direction(&rects, self.active, dir)
+    }
+
+    fn can_keyboard_switch_screen(&self) -> bool {
+        self.screens.len() > 1
+            && !self.core.ui.editing
+            && !self.core.capturing
+            && !self.core.canvas
+            && !self.core.is_exporting()
+            && self.core.pointer_drag.is_none()
+            && self.core.ui.menu.is_none()
+            && self.core.ui.ocr_result.is_none()
+            && !self.core.text_editing
+            && self.core.ui.number_input.is_none()
+            && self.core.ui.picker.input.is_none()
+            && !self.core.ui.picker.sampling
+    }
+
+    fn track_modifier_press(&mut self, keysym: Keysym) {
+        match keysym {
             Keysym::Control_L | Keysym::Control_R => self.held.0 = true,
             Keysym::Shift_L | Keysym::Shift_R => self.held.1 = true,
+            Keysym::Alt_L | Keysym::Alt_R => self.held.2 = true,
             _ => {}
         }
         self.sync_modifiers();
+    }
+
+    fn key(&mut self, event: KeyEvent) {
+        self.track_modifier_press(event.keysym);
         self.core.key(event.keysym, event.utf8.as_deref());
     }
 
+    fn arm_repeat(&mut self, event: &KeyEvent) {
+        if is_modifier_key(event.keysym) {
+            return;
+        }
+        let RepeatInfo::Repeat { rate, delay } = self.repeat_info else {
+            self.repeat_state = None;
+            return;
+        };
+        let allow_text_repeat = (self.core.text_editing
+            || self.core.ui.number_input.is_some()
+            || self.core.ui.picker.input.is_some()
+            || self.core.ui.ocr_result.is_some())
+            && !matches!(
+                event.keysym,
+                Keysym::Escape | Keysym::Return | Keysym::KP_Enter | Keysym::Tab
+            );
+        if is_repeatable_editor_key(event.keysym) || allow_text_repeat {
+            let _ = rate;
+            self.repeat_state = Some(RepeatState {
+                raw_code: event.raw_code,
+                keysym: event.keysym,
+                utf8: event.utf8.clone(),
+                next_at: Instant::now() + Duration::from_millis(u64::from(delay)),
+            });
+        } else {
+            self.repeat_state = None;
+        }
+    }
+
+    fn poll_repeat(&mut self) {
+        let RepeatInfo::Repeat { rate, .. } = self.repeat_info else {
+            self.repeat_state = None;
+            return;
+        };
+        let now = Instant::now();
+        let Some(state) = self.repeat_state.as_mut() else {
+            return;
+        };
+        if now < state.next_at {
+            return;
+        }
+        let interval = Duration::from_secs_f64(1.0 / f64::from(rate.get()));
+        let (keysym, utf8) = (state.keysym, state.utf8.clone());
+        // 卡顿时只补发一次并重置下一次时间，避免松手后一次跳出一大串。
+        state.next_at = now + interval;
+        self.sync_modifiers();
+        self.core.key(keysym, utf8.as_deref());
+    }
+
     fn sync_modifiers(&mut self) {
-        self.core.alt = self.modifiers.alt;
+        self.core.alt = self.modifiers.alt || self.held.2;
         self.core.logo = self.modifiers.logo;
         self.core.ctrl = self.modifiers.ctrl || self.held.0;
         self.core.shift = self.modifiers.shift || self.held.1;
@@ -1501,4 +1773,28 @@ impl ProvidesRegistryState for NativeEditor {
         &mut self.registry_state
     }
     registry_handlers![OutputState, SeatState];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_adjacent_monitor_in_three_screen_layout() {
+        let dp1 = RectPx::new(0, 0, 2048, 1152);
+        let dp2 = RectPx::new(2048, 0, 2048, 1152);
+        let dp3 = RectPx::new(292, 1152, 1463, 914);
+        let outs = [dp1, dp2, dp3];
+        // From DP-3 (bottom)
+        assert_eq!(pick_output_in_direction(&outs, 2, (0, -1)), Some(0)); // up -> DP-1
+        assert_eq!(pick_output_in_direction(&outs, 2, (1, 0)), Some(1)); // right -> DP-2
+        assert_eq!(pick_output_in_direction(&outs, 2, (-1, 0)), None);
+        assert_eq!(pick_output_in_direction(&outs, 2, (0, 1)), None);
+        // From DP-1 (top-left)
+        assert_eq!(pick_output_in_direction(&outs, 0, (1, 0)), Some(1)); // right -> DP-2
+        assert_eq!(pick_output_in_direction(&outs, 0, (0, 1)), Some(2)); // down -> DP-3
+        // From DP-2 (top-right)
+        assert_eq!(pick_output_in_direction(&outs, 1, (-1, 0)), Some(0)); // left -> DP-1
+        assert_eq!(pick_output_in_direction(&outs, 1, (0, 1)), Some(2)); // down -> DP-3
+    }
 }
